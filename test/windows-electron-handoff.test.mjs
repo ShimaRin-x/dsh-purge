@@ -135,10 +135,10 @@ for (const [scenario, script, exitCode] of [
   }
   assert.equal(state?.phase, 'failed', JSON.stringify(state));
   const log = fs.readFileSync(statePath + '.broker.log', 'utf8');
-  assert.match(log, /child_pid=[1-9]\d*/);
+  assert.match(log, /child_pid=[1-9]\d*|TaskScheduler\.Run task=dsh-purge-handoff-/);
   assert.match(log, /before acknowledging startup|did not acknowledge startup/);
   assert.match(state.detail, /broker_exit_code=1/);
-  // On locked-down systems a short-lived helper may disappear before a handle opens.
+  // On locked-down systems or Task Scheduler handoffs the child exit code may be unknown.
   const observed = /child_exit_code=(\d+|unknown)/.exec(log)?.[1];
   assert.ok(observed === String(exitCode) || observed === 'unknown', log);
   assert.equal(fs.readFileSync(asar, 'utf8'), 'original');
@@ -153,7 +153,7 @@ test('concurrent state readers see complete JSON through archive lock retries an
   fs.writeFileSync(helper, WINDOWS_ASAR_HANDOFF_PS1, 'utf8');
   const fixture = fileURLToPath(new URL('./fixtures/windows-handoff-state-reader.ps1', import.meta.url));
   for (let round = 1; round <= 3; round++) {
-    const stdout = execFileSync('powershell.exe', ['-NoProfile', '-File', fixture, '-Helper', helper],
+    const stdout = execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', fixture, '-Helper', helper],
       { encoding: 'utf8', timeout: 40000 });
     const result = JSON.parse(stdout);
     assert.equal(result.lockCycles, 8);

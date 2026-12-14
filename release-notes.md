@@ -1,3 +1,10 @@
+# 1.7.34
+
+- 适配 DSH Desktop **0.3.0-rc.2**（Windows x64）：登记官方签名原生侧车与 `runtime.json` 摘要，`sessionOwner` 泛化至 `0.3.x` 系列并在校验 sibling `package.json` 后路由，`verifyStagedAsar` 为陈旧头信息的 `unpacked` 条目增加外部源文件逐字节 SHA-256 受控兜底。
+- Windows Job Object 换包改用同用户 Task Scheduler COM（`Schedule.Service`）立即任务并在 `finally` 即时清理，不再依赖受限 WMI `Win32_Process.Create`。
+- 运行时布局兼容 `resources\runtime` 目录联接，拦截失效及自环联接并保留原链接；新增 `lib/system-ca.js` 自动合并系统 CA 证书以修复代理场景更新检查。
+- 独立仓库身份、自更新源与面板链接切换至 `ShimaRin-x/dsh-purge`，兼容范围更新为 `>=0.2.1-rc.1 <=0.3.0-rc.2`。
+
 # 1.7.33
 
 - 桌面升级隔离（8c2137d）：Windows 升级前的守卫不再从升级前的 ESM 缓存里取模块，并新增热导入用例。

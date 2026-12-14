@@ -9,13 +9,14 @@
 
 | 项 | 值 |
 | --- | --- |
-| 插件版本 | `dsh-purge-community` 1.7.33 |
-| 声明范围 | `dsh.compatibility.dsh = ">=0.2.1-rc.1 <0.3.0"` |
+| 插件版本 | `dsh-purge-community` 1.7.34 |
+| 声明范围 | `dsh.compatibility.dsh = ">=0.2.1-rc.1 <=0.3.0-rc.2"` |
 | profile | `desktop`、`web` |
 | 逐发行状态字段 | `dsh.compatibility.dshReleases` |
 
 | 宿主发行 | 状态 | 依据 / 备注 |
 | --- | --- | --- |
+| 0.3.0-rc.2 | `compatible` | Windows x64 官方签名安装包按完整摘要验证（3 个原生侧车、`runtime.json`、447 个 `pnpm` 文件、`cli.js`），并在隔离目录完成 73 条补丁应用（52 applied、0 漂移）、重复应用、回滚、Task Scheduler COM 换包与 `unpacked` 兜底验证。macOS/Linux 尚未单独核验。 |
 | 0.3.0-rc.1 | `compatible` | 从包含 #407 和会话适配的源码开始支持。官方 macOS arm64、Windows x64 安装包按完整摘要验证，在隔离目录测试解包、应用、重复应用和回滚。1.7.28 发行包不包含这两项修复。 |
 | 0.2.2-rc.3 | `compatible` | 官方 rc.3 隔离副本 74 条补丁（本分支已移除 14 条权限补丁）/ 二次应用幂等；真实 Host Loader 预设注册通过。**Windows rc.3 未复测补丁。** |
 | 0.2.2-rc.2 | `compatible` | 同上批次验证 |
@@ -25,9 +26,9 @@
 | 0.2.1-rc.3 / rc.2 / rc.1 | `compatible` | 同批次验证 |
 | 0.2.1-rc.4 | `unknown` | manifest 未声明 |
 | 其它 0.2.x | 允许应用，但 `selfcheck` 标"未验证" | 先看 `diagnose`，别把"能写盘"当"已适配" |
-| 0.3.0 及以上 / <0.2.1-rc.1 | 不在声明范围 | 不要用 README 的范围或相邻版本推断补一条 |
+| >0.3.0-rc.2 / <0.2.1-rc.1 | 不在声明范围 | 不要用 README 的范围或相邻版本推断补一条 |
 
-### 0.3.0-rc.1 升级边界
+### 0.3.0-rc.1 / 0.3.0-rc.2 升级边界
 
 - 桌面端 “尚未安排换包” 只说明当前没有已排定的换包任务。若解包校验失败，请保留错误里的相对路径和原始归档。新签名文件必须与已核验的归档头、路径和完整 SHA256 一致。
 - 启动继续等待宿主异步提供登录凭据。宿主已自行清理过量 Cookie，校验到对应的两个原生模块时 #91 显示不适用，保留端口隔离。

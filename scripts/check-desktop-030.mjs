@@ -78,5 +78,6 @@ export async function checkDesktopStage(stage) {
   assert.deepEqual((await revertAll(base)).errors, []);
   assert.deepEqual(snapshot(), before);
   assert.equal(hostCleanMarkersPresent(base), false);
-  console.log('0.3.0-rc.1:', first.applied, 'applied, no drift, repeat unchanged, rollback verified for', files.size, 'files');
+  const hostVersion = JSON.parse(fs.readFileSync(path.join(base, 'dsh-desktop-host', 'package.json'), 'utf8')).version;
+  console.log(hostVersion + ':', first.applied, 'applied, no drift, repeat unchanged, rollback verified for', files.size, 'files');
 }

@@ -201,7 +201,8 @@ export const zh = {
   "hint.skipped": "目标文件不在本安装里。",
   "hint.missing_file": "目标文件不在本安装里。",
   "hint.drifted": "锚点漂移：宿主改过这段代码，需要更新补丁。",
-  "hint.unmatched": "锚点没对上：宿主版本不匹配。",
+  "hint.unmatched": "无法核实目标文件，请查看明细。",
+  "hint.subagentPartial": "部分组件已生效。请点击「应用」补齐待处理的文件。",
   "hint.partial": "部分目标文件命中，另一个存在但没对上。",
   "hint.off": "已关闭。",
   "metric.unverifiedShort": "{n} 项未核实",
@@ -236,11 +237,33 @@ export const zh = {
   unknown: "未知",
   delete: "删除",
   "btn.apply": "应用",
+  "runtime.repair": "修复运行时",
+  "runtime.help":
+    "将核对本机安装包，必要时从 DeepSeek 下载同版本签名包。保留外部缓存，不会重启或应用补丁。",
+  "runtime.done": "修复完成，请重新点击「应用」。",
+  "runtime.backup": "旧目录备份",
+  "runtime.details": "查看详情",
+  "runtime.check": "重新检测",
+  "runtime.confirm": "确认修复",
+  "runtime.cancel": "取消",
+  "runtime.busy": "正在检查运行时…",
   "btn.apply.busy": "处理中…",
   "action.busy": "上一次操作仍在处理，请稍后刷新状态，避免重复提交。",
   "action.timeout":
     "{action}请求超时，后台可能仍在处理。请稍后刷新状态，避免重复提交。\n{error}",
   "btn.revert": "还原",
+  "btn.pause": "完全停用",
+  "pause.retry": "重试停用",
+  "pause.confirm":
+    "将还原当前宿主的补丁，完整退出并重开 DSH 后停用本配置下的 Purge 功能。保留个人设置、提示词、规则、预设和技能。以后在 Purge 面板点「应用」即可重新启用。请先保存未提交的编辑。继续吗？",
+  "pause.requested":
+    "宿主文件已还原。请完整退出并重开 DSH，当前进程中的功能才会停用。个人配置已保留。",
+  "pause.stopped": "Purge 已完全停用。个人配置已保留，点「应用」即可重新启用。",
+  "pause.resume": "已按原配置应用。请完整退出并重开 DSH 以加载插件功能。",
+  "pause.incomplete":
+    "上次操作未完成，宿主可能只恢复了部分文件。请检查错误后重试停用，或点「应用」重新启用。",
+  "revert.done": "宿主文件已还原，插件仍启用。请完整退出并重开 DSH。",
+  "revert.failed": "还原未完成。失败项或错误详情为 {detail}",
   "btn.uninstall": "卸载",
   "btn.uninstall.busy": "卸载中…",
   "uninstall.title": "卸载 dsh-purge",
@@ -725,7 +748,9 @@ export const en = {
   "hint.missing_file": "Target file is not part of this install.",
   "hint.drifted":
     "Drifted: the host changed this code; the patch needs an update.",
-  "hint.unmatched": "No match: host version mismatch.",
+  "hint.unmatched": "Could not verify the target. Check the file details.",
+  "hint.subagentPartial":
+    "Some components are already updated. Select Apply to finish the remaining files.",
   "hint.partial": "Some targets matched, another existed but did not match.",
   "hint.off": "Off.",
   "metric.unverifiedShort": "{n} unverified",
@@ -761,12 +786,38 @@ export const en = {
   unknown: "Unknown",
   delete: "Delete",
   "btn.apply": "Apply",
+  "runtime.repair": "Repair runtime",
+  "runtime.help":
+    "Check the local installer or download the matching signed release from DeepSeek. Keep external data and do not restart or apply patches.",
+  "runtime.done": "Runtime restored. Select Apply to continue.",
+  "runtime.backup": "Previous runtime backup",
+  "runtime.details": "Details",
+  "runtime.check": "Recheck",
+  "runtime.confirm": "Confirm repair",
+  "runtime.cancel": "Cancel",
+  "runtime.busy": "Checking the runtime…",
   "btn.apply.busy": "Working…",
   "action.busy":
     "An operation is still running. Refresh the status before trying again.",
   "action.timeout":
     "{action} timed out. Work may still be running. Refresh the status before trying again.\n{error}",
   "btn.revert": "Restore",
+  "btn.pause": "Fully disable",
+  "pause.retry": "Retry disabling",
+  "pause.confirm":
+    "Restore host patches and disable Purge for this profile after you quit and reopen DSH? Your saved settings, prompts, rules, presets and skills will be kept. Click Apply to enable it again. Save any pending edits first.",
+  "pause.requested":
+    "Host files restored. Quit and reopen DSH to stop the running features. Your settings are saved.",
+  "pause.stopped":
+    "Purge is disabled. Your settings are saved. Click Apply to enable it again.",
+  "pause.resume":
+    "Saved settings applied. Quit and reopen DSH to load the plugin.",
+  "pause.incomplete":
+    "The last operation did not finish. Some files may still be modified. Review errors and retry disabling or click Apply to enable Purge.",
+  "revert.done":
+    "Host files restored. The plugin remains enabled. Quit and reopen DSH.",
+  "revert.failed":
+    "Restore incomplete. Failed items or error details follow. {detail}",
   "btn.uninstall": "Uninstall",
   "btn.uninstall.busy": "Uninstalling…",
   "uninstall.title": "Uninstall dsh-purge",

@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 
+import { operationErrors } from "../lib/restore-host.mjs";
+import { runtimeIssue } from "../lib/windows-runtime-check.mjs";
 import { manualApplyProfileError } from "../lib/manual-apply-profile.js";
 import * as core from "../lib/core.js";
 import * as rules from "../lib/rules.js";
@@ -69,7 +71,7 @@ export async function main(args = process.argv.slice(2), dependencies = {}) {
       console.log("[ERROR] " + hostCore.missingAiBaseMessage());
       process.exit(1);
     }
-    const profileError = manualApplyProfileError(state);
+    const profileError = manualApplyProfileError(state) || runtimeIssue(state)?.error;
     if (profileError) {
       console.error("[ERROR] " + profileError);
       process.exitCode = 1;
@@ -122,14 +124,21 @@ export async function main(args = process.argv.slice(2), dependencies = {}) {
   } else if (mode === "--revert") {
     let failed = false;
     if (state.ai_base || hostCore.enumeratePatchAiBases().length) {
-      const { reverted, errors } = await hostCore.revertAllHosts();
+      const { reverted, errors } = await hostCore.revertAllHosts({verifyRestore:true});
       if (errors.length) failed = true;
       for (const p of reverted) console.log(`  ✓ 已还原 / Reverted ${p}`);
       for (const [p, e] of errors) console.log(`  ⚠ 还原失败 ${p}: ${e}`);
       if (reverted.length === 0) console.log("  - 没有补丁备份可还原 / no patch backup");
+    } else {
+      console.error("未找到可还原的 DSH 宿主");
+      failed = true;
     }
     if (state.shim_dir) {
       const r = await hostCore.revertShim(state.shim_dir);
+      for (const detail of operationErrors(r, state.shim_dir)) {
+        console.error(detail);
+        failed = true;
+      }
       for (const [fname, st] of Object.entries(r)) {
         if (typeof st === "string" && /^error:/.test(st)) failed = true;
         if (st === "reverted" || st === "stripped_inject") console.log(`  ✓ shim ${fname}: ${st}`);

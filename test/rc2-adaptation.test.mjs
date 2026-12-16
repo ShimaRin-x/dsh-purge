@@ -4,12 +4,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { targetFiles } from "../lib/core.js";
+import { targetFiles, patchStatusDetail, ALL_PATCHES } from "../lib/core.js";
 import { verifyStagedAsar } from "../lib/extract-asar.js";
 import { ensureSystemCA } from "../lib/system-ca.js";
 import { repairRuntimeForCli } from "../lib/desktop-runtime.mjs";
 import { desktopPnpmFiles } from "../lib/desktop-pnpm.js";
-import { QUALIFIED_HOST_VERSIONS, REPOSITORY } from "../lib/community.js";
+import { QUALIFIED_HOST_VERSIONS, REPOSITORY, compatibility } from "../lib/community.js";
 import { SOURCE_REPO } from "../lib/update-net.js";
 
 function makeAsar(root, filesObj) {
@@ -44,11 +44,11 @@ function makeAsar(root, filesObj) {
   return asarPath;
 }
 
-test("sessionOwner routes 0.3.x builds to split sibling modules and falls back when sibling is absent or mismatched", (t) => {
+test("sessionOwner routes 0.3.0-rc.1/rc.2/rc.3 builds to split sibling modules and flags mismatched siblings", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "purge-rc2-owner-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
-  for (const version of ["0.3.0-rc.1", "0.3.0-rc.2", "0.3.0"]) {
+  for (const version of ["0.3.0-rc.1", "0.3.0-rc.2", "0.3.0-rc.3"]) {
     const aiBase = path.join(root, version, "node_modules", "@deepseek-ai");
     for (const [pkg, extra] of [
       ["dsh-agent-loop", {}],
@@ -68,22 +68,25 @@ test("sessionOwner routes 0.3.x builds to split sibling modules and falls back w
     assert.deepEqual(sessionTargets, [path.join(aiBase, "dsh-session-store", "lib", "index.js")], version);
   }
 
-  // Missing sibling package.json falls back to original package.
+  // Missing or mismatched sibling package.json keeps split owner path so patchStatusDetail reports unmatched.
   const missingAiBase = path.join(root, "missing-sibling", "node_modules", "@deepseek-ai");
   for (const pkg of ["dsh-agent-loop", "dsh-session"]) {
     const dir = path.join(missingAiBase, pkg);
     fs.mkdirSync(path.join(dir, "lib"), { recursive: true });
-    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "@deepseek-ai/" + pkg, version: "0.3.0-rc.2" }));
+    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "@deepseek-ai/" + pkg, version: "0.3.0-rc.3" }));
     fs.writeFileSync(path.join(dir, "lib", "index.js"), "// " + pkg);
   }
   fs.mkdirSync(path.join(missingAiBase, "dsh-session-store", "lib"), { recursive: true });
   fs.writeFileSync(path.join(missingAiBase, "dsh-session-store", "lib", "index.js"), "// no pkg json");
   fs.mkdirSync(path.join(missingAiBase, "dsh-system-prompt", "lib"), { recursive: true });
-  fs.writeFileSync(path.join(missingAiBase, "dsh-system-prompt", "package.json"), JSON.stringify({ name: "@deepseek-ai/wrong-name", version: "0.3.0-rc.2" }));
+  fs.writeFileSync(path.join(missingAiBase, "dsh-system-prompt", "package.json"), JSON.stringify({ name: "@deepseek-ai/wrong-name", version: "0.3.0-rc.3" }));
   fs.writeFileSync(path.join(missingAiBase, "dsh-system-prompt", "lib", "index.js"), "// wrong name");
   const fallbackFiles = targetFiles(missingAiBase, root);
-  assert.deepEqual([fallbackFiles["prompt-update"]].flat().filter(Boolean), [path.join(missingAiBase, "dsh-agent-loop", "lib", "index.js")]);
-  assert.deepEqual([fallbackFiles["derived-session"]].flat().filter(Boolean), [path.join(missingAiBase, "dsh-session", "lib", "index.js")]);
+  assert.deepEqual([fallbackFiles["prompt-update"]].flat().filter(Boolean), [path.join(missingAiBase, "dsh-system-prompt", "lib", "index.js")]);
+  assert.deepEqual([fallbackFiles["derived-session"]].flat().filter(Boolean), [path.join(missingAiBase, "dsh-session-store", "lib", "index.js")]);
+  const patch55 = ALL_PATCHES.find(p => p.id === 55);
+  const detail = await patchStatusDetail(missingAiBase, [patch55], { dshHome: root, surface: "desktop" });
+  assert.equal(detail.status[55], "unmatched");
 });
 
 test("verifyStagedAsar unpacked-source fallback accepts byte-matched external source and rejects tampering, missing, or symlinked sources", (t) => {
@@ -106,7 +109,7 @@ test("verifyStagedAsar unpacked-source fallback accepts byte-matched external so
   fs.writeFileSync(path.join(stage, "native.node"), signedContent);
 
   // 1. Missing .unpacked -> rejected with unexpected entry size error.
-  assert.throws(() => verifyStagedAsar(asar, stage), /unexpected entry type, size or link target: native\.node/);
+  assert.throws(() => verifyStagedAsar(asar, stage), /解包不完整，取消换包：app\.asar\.unpacked\/native\.node — unexpected entry size，预期/);
 
   // 2. Present regular .unpacked matching byte-for-byte -> passes despite stale ASAR header.
   const unpacked = asar + ".unpacked";
@@ -114,11 +117,11 @@ test("verifyStagedAsar unpacked-source fallback accepts byte-matched external so
   fs.writeFileSync(path.join(unpacked, "native.node"), signedContent);
   verifyStagedAsar(asar, stage);
 
-  // 3. Tampered staged file (same length as .unpacked) -> rejected.
+  // 3. Tampered staged file (same length as .unpacked, different from ASAR header size) -> rejected.
   const tampered = Buffer.from(signedContent);
   tampered[0] ^= 1;
   fs.writeFileSync(path.join(stage, "native.node"), tampered);
-  assert.throws(() => verifyStagedAsar(asar, stage), /unexpected entry type, size or link target: native\.node/);
+  assert.throws(() => verifyStagedAsar(asar, stage), /解包不完整，取消换包：app\.asar\.unpacked\/native\.node — unexpected entry size，预期/);
   fs.writeFileSync(path.join(stage, "native.node"), signedContent);
 
   // 4. Symlinked / junctioned .unpacked source -> rejected.
@@ -127,7 +130,7 @@ test("verifyStagedAsar unpacked-source fallback accepts byte-matched external so
   fs.writeFileSync(path.join(outside, "native.node"), signedContent);
   fs.rmSync(unpacked, { recursive: true, force: true });
   fs.symlinkSync(outside, unpacked, process.platform === "win32" ? "junction" : "dir");
-  assert.throws(() => verifyStagedAsar(asar, stage), /unexpected entry type, size or link target: native\.node/);
+  assert.throws(() => verifyStagedAsar(asar, stage), /解包不完整，取消换包：app\.asar\.unpacked\/native\.node — unexpected entry size，预期/);
 });
 
 test("ensureSystemCA is idempotent and returns a well-formed result", () => {
@@ -203,8 +206,26 @@ test("repairRuntimeForCli and desktopPnpmFiles handle Windows runtime junctions,
   assert.equal(fs.lstatSync(runtimeLink).isSymbolicLink(), true);
 });
 
-test("independent fork metadata targets ShimaRin-x/dsh-purge and qualifies 0.3.0-rc.2", () => {
+test("independent fork metadata targets ShimaRin-x/dsh-purge and qualifies 0.3.0-rc.2 and 0.3.0-rc.3", (t) => {
   assert.equal(REPOSITORY, "ShimaRin-x/dsh-purge");
   assert.equal(SOURCE_REPO, "ShimaRin-x/dsh-purge");
-  assert.ok(QUALIFIED_HOST_VERSIONS.includes("0.3.0-rc.2"));
+  assert.ok(QUALIFIED_HOST_VERSIONS.includes("0.3.0-rc.1"));
+
+  const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  assert.equal(pkg.dsh.compatibility.dshReleases["0.3.0-rc.2"], "compatible");
+  assert.equal(pkg.dsh.compatibility.dshReleases["0.3.0-rc.3"], "compatible");
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "purge-rc3-compat-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (const version of ["0.3.0-rc.2", "0.3.0-rc.3"]) {
+    const aiBase = path.join(root, version, "node_modules", "@deepseek-ai");
+    for (const pkgName of ["dsh-agent-instructions", "dsh-agent-loop", "dsh-system-prompt", "dsh"]) {
+      const dir = path.join(aiBase, pkgName);
+      fs.mkdirSync(path.join(dir, "lib"), { recursive: true });
+      fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "@deepseek-ai/" + pkgName, version }));
+    }
+    const compat = compatibility(aiBase);
+    assert.equal(compat.qualified, true, version);
+    assert.equal(compat.kernel.qualified, true, version);
+  }
 });

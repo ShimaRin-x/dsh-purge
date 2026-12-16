@@ -49,7 +49,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   if (qwen.format !== 1 || !plugin || plugin.repository?.url !== "https://github.com/kingcharleslzy-ai/DSH-Spicy" ||
     !plugin.versions?.length || plugin.versions.some(v => v.source?.type !== "git" || v.source?.url !== plugin.repository.url || !/^[a-f0-9]{40}$/.test(v.source.commit)))
     throw Error("Qwen market identity or pinned sources invalid");
-  index.title = { en: "Charles DSH plugins", zh: "Charles DSH 插件源" };
+  index.title = { en: "ShimaRin-x DSH plugins", zh: "ShimaRin-x DSH 插件源" };
   index.description = { en: "Verified dsh-purge Community, DSH-Spicy and Breeze Voice releases.", zh: "Purge 社区版、DSH-Spicy以及 Breeze 语音的已校验发行版本。" };
   index.metadata = qwen.metadata;
   const voice = JSON.parse(fs.readFileSync(new URL("../market/breeze-voice.json", import.meta.url), "utf8"));

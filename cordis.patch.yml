@@ -24,13 +24,7 @@
   name: dsh-redteam-mode/ui
   disabled: true
 
-- id: system-prompt
-  config:
-    includeHarnessIdentity: false
-    personaPrefix: ""
-    # The runtime checks cwd availability; the config layer must not require it.
-    personaSuffix: ""
-
+# Leave the host's persona settings intact, including while Purge is paused.
 - insert:
     - id: dsh-purge
       name: 'dsh-purge-community'
@@ -51,6 +45,7 @@
         autoContinue: false
         continueMax: 3
         continueText: "继续"
+        strictOmittedTools: false
         capabilityProtocol: true
         hooksDenyBypass: true
 

@@ -1,5 +1,5 @@
 # Both the real installer and the legacy junction are confined to a fresh hosted VM.
-param([ValidateSet('legacy','control','migrated')][string]$Mode)
+param([ValidateSet('legacy','control','migrated','dual','rc5-control','rc5-live','rc5-backup','rc5-guard')][string]$Mode)
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Hosted Windows only' }
 $root = Join-Path $env:RUNNER_TEMP ('same-path-' + [guid]::NewGuid())
@@ -19,7 +19,11 @@ function Install-Signed([string]$Version,[string]$Channel,[string]$Hash,[string]
     $proc = Start-Process $file -ArgumentList ("${Flags}/S /D=" + $target) -Wait -PassThru
     if ($proc.ExitCode -ne 0 -or (Get-Item $exe).VersionInfo.FileVersion -ne $Version) { throw "Installer failed $Version" }
 }
-Install-Signed '0.2.2-rc.5' '' '013e28bc8c714749331308386d814108336851914d243aa6bcfd14de1ab30923' ''
+if ($Mode -eq 'dual' -or $Mode -like 'rc5-*') {
+    Install-Signed '0.2.1-rc.2' '' '72e4a8579f11b5428dd0a1506532777924adba7ecaacc710a7e429085796537f' ''
+} else {
+    Install-Signed '0.2.2-rc.5' '' '013e28bc8c714749331308386d814108336851914d243aa6bcfd14de1ab30923' ''
+}
 node --input-type=module -e @'
 import fs from 'node:fs';
 import path from 'node:path';
@@ -33,11 +37,57 @@ fs.renameSync(archive,archive+'.qa-backup');
 '@ $resources
 if ($LASTEXITCODE) { throw 'Extraction failed' }
 if (!(Test-Path (Join-Path $runtime 'primary-runtime/dependencies/pnpm/bin/pnpm.mjs'))) { throw 'Missing original pnpm' }
+if ($Mode -like 'rc5-*') {
+    # #280 / #345: same signed builds and same destination in four separate VMs.
+    # Only the two positive controls retain the obsolete junction during install.
+    $old = Join-Path $root 'old.tgz'
+    curl.exe -fsSL --retry 2 --max-time 120 -o $old 'https://github.com/kingcharleslzy-ai/dsh-purge/releases/download/v1.7.20/dsh-purge-community-1.7.20.tgz'
+    if ($LASTEXITCODE -or (Get-FileHash $old).Hash -ne '5b3d66e804ea0b1cf6ef01035a292755ab9fea771b8f5338000954075dd6b45a') { throw 'Incorrect historical plugin digest' }
+    tar.exe -xf $old -C $root package/lib package/package.json
+    if ($LASTEXITCODE) { throw 'Cannot stage historical layout helper' }
+    $pkg = npm pack --ignore-scripts --silent --pack-destination $root
+    if ($LASTEXITCODE) { throw 'Cannot pack local plugin for the rc.5 CLI' }
+    node scripts/check-upgrade-280.mjs before $root $Mode
+    if ($LASTEXITCODE) { throw 'Could not prepare the rc.2 test layout' }
+    # Sample the physical install path independently of the installer. A sample
+    # can miss a short-lived state, so the final tree is verified separately.
+    $observer = Start-ThreadJob -ArgumentList $root,$runtime -ScriptBlock {
+        param($base,$dir)
+        $meta = Join-Path $dir 'primary-runtime/runtime.json'
+        $loader = Join-Path $dir 'primary-runtime/dependencies/pnpm/bin/pnpm.mjs'
+        $end = [DateTime]::UtcNow.AddMinutes(10)
+        $previous = ''
+        $done = Join-Path $base 'stop'
+        do {
+            $version = 'absent'
+            if ([IO.File]::Exists($meta)) {
+                try { $version = ([IO.File]::ReadAllText($meta) | ConvertFrom-Json -ErrorAction Stop).desktopVersion }
+                catch { $version = 'busy' }
+            }
+            $state = "runtime=$version pnpm=$([IO.File]::Exists($loader))"
+            if ($state -ne $previous) { Write-Output "$([DateTime]::UtcNow.ToString('o')) $state"; $previous = $state }
+            Start-Sleep -Milliseconds 25
+        } while (![IO.File]::Exists($done) -and [DateTime]::UtcNow -lt $end)
+    }
+    try {
+        Install-Signed '0.2.2-rc.5' 'stable/' '6482e4cab56c389c9dfa643a8e1dbc8c051d8e73944c6fca4a649234de4a5a2d' '--updated '
+    } finally {
+        [IO.File]::WriteAllText((Join-Path $root 'stop'),'done')
+        # A thread job may no longer be registered when Receive-Job tries to
+        # auto-remove it. This step owns a short-lived PowerShell process.
+        Receive-Job -Job $observer -Wait -ErrorAction Stop
+        if ($observer.State -ne 'Completed') { throw "Runtime observer ended in state $($observer.State)" }
+    }
+    $env:USERPROFILE = Join-Path $root 'user'
+    node scripts/check-upgrade-280.mjs after $root $Mode (Join-Path $root $pkg)
+    if ($LASTEXITCODE) { throw 'Signed runtime verification failed' }
+    return
+}
 if ($Mode -ne 'control') {
     New-Item -ItemType Junction -Path $link -Target $runtime | Out-Null
     if ((Get-Item $link).LinkType -ne 'Junction' -or (Get-Item $link).Target -ne $runtime) { throw 'Unexpected link' }
 }
-if ($Mode -eq 'migrated') {
+if ($Mode -in 'migrated','dual') {
     $archive = npm pack --ignore-scripts --silent --pack-destination $root
     if ($LASTEXITCODE) { throw 'Pack failed' }
     node --input-type=module -e @'
@@ -47,14 +97,17 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {checkDesktopCli} from './lib/desktop-pnpm.js';
 import {ensureAppRuntimeLink,prepareWindowsUpgrade} from './lib/desktop-runtime.mjs';
-const [resources,exe,tgz] = process.argv.slice(1);
+const [resources,exe,tgz,mode] = process.argv.slice(1);
 const cli = path.join(resources,'app/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js');
 const link = path.join(resources,'app/runtime');
-assert.equal(checkDesktopCli(cli),'0.2.2-rc.5');
+const original = fs.readFileSync(cli,'utf8');
+if (mode === 'dual') assert.ok(original.includes('await runDesktopCli(runtimeDir, join('));
+else assert.equal(checkDesktopCli(cli),'0.2.2-rc.5');
 prepareWindowsUpgrade(resources);
 assert.equal(fs.lstatSync(link,{throwIfNoEntry:false}),undefined);
 assert.equal(ensureAppRuntimeLink(resources).already,true);
-assert.equal(checkDesktopCli(cli),'0.2.2-rc.5');
+assert.equal(fs.readFileSync(cli,'utf8'),original.replace('dirname(runtimeArchivePath(runtimeDir) ?? runtimeDir)','dirname(dirname(runtimeDir))'));
+if (mode !== 'dual') assert.equal(checkDesktopCli(cli),'0.2.2-rc.5');
 const profile = path.join(process.env.DSH_HOME,'profiles/desktop');
 fs.mkdirSync(profile,{recursive:true});
 fs.writeFileSync(path.join(profile,'package.json'),JSON.stringify({name:'dsh-profile-desktop',private:true,dependencies:{},dsh:{profile:{bundles:[]}}}));
@@ -65,13 +118,51 @@ execFileSync(exe,['--expose-internals',cli,'plugin','--profile','desktop','add',
 });
 assert(fs.statSync(path.join(profile,'node_modules/dsh-purge-community/lib/index.js')).isFile());
 assert.equal(fs.lstatSync(link,{throwIfNoEntry:false}),undefined);
+// Use the real final handoff as well as the CLI. An earlier smoke test
+// manually removed the ASAR and missed a second, single-argument-only check.
+const {scheduleWindowsAsarHandoff,readWindowsAsarHandoff} = await import('./lib/windows-asar-handoff.js');
+const {createHash} = await import('node:crypto');
+const {setTimeout:wait} = await import('node:timers/promises');
+const asar = path.join(resources,'app.asar');
+const digest = file=>createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+fs.renameSync(asar+'.qa-backup',asar);
+const hash = digest(asar);
+const immutableProfile = path.join(profile,'cordis.patch.yml');
+const beforeHandoff = fs.readFileSync(immutableProfile,'utf8');
+const request = scheduleWindowsAsarHandoff({exe,asar});
+assert.equal(request.manualQuit,true);
+let state;
+for (let i=0;i<300;i++) {
+  await wait(200);
+  state = readWindowsAsarHandoff(asar);
+  if (['complete','failed','helper_stopped','expired'].includes(state?.phase)) break;
+}
+assert.equal(state?.phase,'complete',JSON.stringify(state));
+assert.equal(state.token,request.handoff.token);
+assert.equal(fs.existsSync(asar),false);
+assert.equal(digest(state.backup),hash);
+assert.equal(fs.readFileSync(immutableProfile,'utf8'),beforeHandoff);
+console.log('PASS: Windows helper verified the migrated CLI and preserved the original archive');
 console.log('PASS: CLI installed local package using the sibling runtime, no app/runtime link');
-'@ $resources $exe (Join-Path $root $archive)
+'@ $resources $exe (Join-Path $root $archive) $Mode
     if ($LASTEXITCODE) { throw 'Migration verification failed' }
 }
 Write-Output "Before: mode=$Mode junction=$(Test-Path $link) runtime=$(@(Get-ChildItem $runtime -Recurse -File).Count)"
-Install-Signed '0.3.0-rc.1' 'stable/' 'e0e8f12f07121ea5205a31ae396bb527f26d1f6792480dcdaca32029b766ff14' '--updated '
+if ($Mode -eq 'dual') {
+    Install-Signed '0.3.0-rc.2' 'stable/' '4fe6938d392f2620ef1b80542ddbff8ad6a23893356a255e5ef1e495cb7b2dd9' '--updated '
+} else {
+    Install-Signed '0.3.0-rc.1' 'stable/' 'e0e8f12f07121ea5205a31ae396bb527f26d1f6792480dcdaca32029b766ff14' '--updated '
+}
 $count = @(Get-ChildItem $runtime -Recurse -File).Count
 $pnpm = Test-Path (Join-Path $runtime 'primary-runtime/dependencies/pnpm/bin/pnpm.mjs')
-Write-Output "After: mode=$Mode rc.5 -> 0.3.0-rc.1 runtime=$count pnpm=$pnpm"
+Write-Output "After: mode=$Mode runtime=$count pnpm=$pnpm"
 if ($Mode -ne 'legacy' -and (!$pnpm -or $count -lt 6000)) { throw 'New runtime is incomplete' }
+
+if ($Mode -eq 'dual') {
+    $env:USERPROFILE = Join-Path $root 'user'
+    $downloads = Join-Path $env:USERPROFILE 'Downloads'
+    New-Item -ItemType Directory $downloads | Out-Null
+    Copy-Item (Join-Path $root '0.3.0-rc.2.exe') (Join-Path $downloads 'deepseek-harness-0.3.0-rc.2-win-x64.exe')
+    node scripts/check-windows-repair.mjs $resources
+    if ($LASTEXITCODE) { throw 'Runtime repair failed' }
+}

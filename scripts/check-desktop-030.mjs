@@ -21,6 +21,12 @@ export async function checkDesktopStage(stage) {
   fs.writeFileSync(config, '{"name":"dsh-profile-desktop","private":true}');
   fs.writeFileSync(prompt, 'Summarize a book.');
   const base = path.join(stage, 'dsh', 'node_modules', '@deepseek-ai');
+  const {compatibility} = await import('../lib/community.js');
+  const host = compatibility(base);
+  assert.equal(host.qualified, true, host.host_version);
+  const version = JSON.parse(fs.readFileSync(path.join(base, 'dsh-agent-loop', 'package.json'), 'utf8')).version;
+  assert.ok(['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3'].includes(version), version);
+  assert.equal(host.host_version, version);
   const {
     ALL_PATCHES, applyPatches, backupAll, hostCleanMarkersPresent, patchDrift,
     patchStatusDetail, revertAll, summarizeApplyReport, targetFiles,
@@ -34,6 +40,13 @@ export async function checkDesktopStage(stage) {
   const snapshot = () => new Map([...files].map(file => [file, digest(file)]));
   for (const file of files) assert.ok(fs.realpathSync(file).startsWith(root + path.sep), file);
   const before = snapshot();
+  // Patch 37 applies on both signed release candidates. Preserve the entire following delegation suffix.
+  const delegation = file => fs.readFileSync(file, 'utf8')
+    .match(/Messages from other agents begin with [\s\S]*?answer the human user in your reply\./)?.[0];
+  const originalDelegation = new Map([...files]
+    .filter(file => file.includes(path.sep + 'dsh-subagent' + path.sep))
+    .map(file => [file, delegation(file)]));
+  const originals = new Map([...originalDelegation.keys()].map(file => [file, fs.readFileSync(file)]));
   assert.equal(hostCleanMarkersPresent(base), false);
   const apply = async () => {
     assert.deepEqual((await backupAll(base)).errors, []);
@@ -66,6 +79,30 @@ export async function checkDesktopStage(stage) {
   assert.equal(hostCleanMarkersPresent(base), true);
   const details = await patchStatusDetail(base, ALL_PATCHES, options);
   for (const id of [40, 55, 58, 83, 87, 88, 92]) assert.equal(details.status[id], 'applied', String(id));
+  if (version === '0.3.0-rc.2' || version === '0.3.0-rc.3') {
+    for (const id of [53, 68, 74]) {
+      assert.equal(details.status[id], 'applied', String(id));
+      for (const row of details.files[id]) {
+        assert.equal(row.status, row.key === 'web-app-lib' ? 'skipped' : 'applied', row.path);
+      }
+    }
+  }
+  assert.equal(details.status[37], 'applied');
+  for (const key of ['subagent', 'subagent-types']) {
+    assert.ok(details.targets[key].length, key);
+    for (const file of details.targets[key]) {
+      assert.ok(originalDelegation.get(file), file);
+      assert.equal(delegation(file), originalDelegation.get(file), file);
+      // #452: simulate either component reverting during a package update.
+      fs.writeFileSync(file, originals.get(file));
+      const mixed = await patchStatusDetail(base, ALL_PATCHES, options);
+      assert.equal(mixed.status[37], 'partial');
+      assert.equal(mixed.files[37].find(row => row.path === file)?.status, 'pending');
+      assert.ok(mixed.files[37].some(row => row.status === 'applied'));
+      await apply();
+      assert.deepEqual(snapshot(), after);
+    }
+  }
   for (const id of [72, 91]) {
     assert.equal(details.status[id], 'na', String(id));
     assert.ok(details.files[id][0].reason);
@@ -75,9 +112,8 @@ export async function checkDesktopStage(stage) {
   for (const key of ['drifted', 'optionalDrift', 'missing', 'chained']) assert.deepEqual(drift[key], []);
   assert.equal((await apply()).applied, 0);
   assert.deepEqual(snapshot(), after);
-  assert.deepEqual((await revertAll(base)).errors, []);
+  assert.deepEqual((await revertAll(base, {verifyRestore:true})).errors, []);
   assert.deepEqual(snapshot(), before);
   assert.equal(hostCleanMarkersPresent(base), false);
-  const hostVersion = JSON.parse(fs.readFileSync(path.join(base, 'dsh-desktop-host', 'package.json'), 'utf8')).version;
-  console.log(hostVersion + ':', first.applied, 'applied, no drift, repeat unchanged, rollback verified for', files.size, 'files');
+  console.log(host.host_version, first.applied, 'applied, no drift, repeat unchanged, rollback verified for', files.size, 'files');
 }

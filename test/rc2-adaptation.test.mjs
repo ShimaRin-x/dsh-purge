@@ -206,7 +206,7 @@ test("repairRuntimeForCli and desktopPnpmFiles handle Windows runtime junctions,
   assert.equal(fs.lstatSync(runtimeLink).isSymbolicLink(), true);
 });
 
-test("independent fork metadata targets ShimaRin-x/dsh-purge and qualifies 0.3.0-rc.2 and 0.3.0-rc.3", (t) => {
+test("independent fork metadata targets ShimaRin-x/dsh-purge and qualifies 0.3.0-rc.2, rc.3, and rc.4", (t) => {
   assert.equal(REPOSITORY, "ShimaRin-x/dsh-purge");
   assert.equal(SOURCE_REPO, "ShimaRin-x/dsh-purge");
   assert.ok(QUALIFIED_HOST_VERSIONS.includes("0.3.0-rc.1"));
@@ -214,10 +214,11 @@ test("independent fork metadata targets ShimaRin-x/dsh-purge and qualifies 0.3.0
   const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   assert.equal(pkg.dsh.compatibility.dshReleases["0.3.0-rc.2"], "compatible");
   assert.equal(pkg.dsh.compatibility.dshReleases["0.3.0-rc.3"], "compatible");
+  assert.equal(pkg.dsh.compatibility.dshReleases["0.3.0-rc.4"], "compatible");
 
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "purge-rc3-compat-"));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "purge-rc4-compat-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  for (const version of ["0.3.0-rc.2", "0.3.0-rc.3"]) {
+  for (const version of ["0.3.0-rc.2", "0.3.0-rc.3", "0.3.0-rc.4"]) {
     const aiBase = path.join(root, version, "node_modules", "@deepseek-ai");
     for (const pkgName of ["dsh-agent-instructions", "dsh-agent-loop", "dsh-system-prompt", "dsh"]) {
       const dir = path.join(aiBase, pkgName);

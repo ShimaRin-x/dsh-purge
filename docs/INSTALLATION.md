@@ -1,6 +1,6 @@
 # 安装、升级与故障排查
 
-当前版本 **1.8.11**。面向用户与协助安装的 Agent。支持的安装器环境：Linux CLI/Web；macOS Desktop；Windows 11 的 PowerShell 5.1/7。完整 Windows 宿主补丁及界面验收与安装器测试分开，不能因安装通过就宣称全部功能正常。
+当前版本 **1.8.15**。面向用户与协助安装的 Agent。支持的安装器环境：Linux CLI/Web；macOS Desktop；Windows 11 的 PowerShell 5.1/7。完整 Windows 宿主补丁及界面验收与安装器测试分开，不能因安装通过就宣称全部功能正常。
 
 ## 安装前
 
@@ -35,8 +35,8 @@ proot 显示的数字 UID 也可能经过映射，以 App 身份的实际读取�
 
 | 你正在做什么 | DSH 字段 | 填什么 |
 | --- | --- | --- |
-| 在「发现」里找到插件 | 添加索引源 | `https://shimarin-x.github.io/dsh-purge/index.json` |
-| 在「添加插件」里直接安装 | 包名或地址 | 打开[最新稳定发行](https://github.com/ShimaRin-x/dsh-purge/releases/latest)，复制 Assets 中带版本号的 `dsh-purge-community-版本号.tgz` 下载链接 |
+| 在「发现」里找到插件 | 添加索引源 | `https://kingcharleslzy-ai.github.io/dsh-purge/index.json` |
+| 在「添加插件」里直接安装 | 包名或地址 | 打开[最新稳定发行](https://github.com/kingcharleslzy-ai/dsh-purge/releases/latest)，复制 Assets 中带版本号的 `dsh-purge-community-版本号.tgz` 下载链接 |
 | 下载插件依赖（如 `yaml`） | 安装源（npm registry） | 通常保留原值；公共 npm 源是 `https://registry.npmjs.org/`，使用私有源的用户沿用有效配置 |
 
 从市场卡片点「安装」时，DSH 已经知道要装哪个插件，无需再填「包名或地址」。
@@ -296,6 +296,10 @@ macOS 不复制顶层 `Info.plist`，不创建 `.app` 路径，不通过 Finder�
 ### Windows 官方桌面更新交接（主分支）
 
 从 DSH 确认安装官方桌面更新后，社区版会在 desktop 和 web profile 中查找交接助手，兼容两个包名 `dsh-purge-community` 和 `dsh-purge`。普通单文件更新会先比对官方更新器提供的 SHA512、目标版本和 DeepSeek 的 Authenticode 发布者，等待桌面正常退出，再运行安装器。整个过程不自动重写更新后的宿主。
+
+包含 `lib/official-installer.exe` 的发行 TGZ 由 Windows 构建任务生成助手并写入 SHA256 清单。助手使用 .NET Framework 和 Windows PowerShell 5.1 的系统命令验签、等待安装完成，不加载 PowerShell 脚本文件，不修改执行策略。未构建的 Git 或源码 ZIP 安装仍使用原脚本助手，在 `Restricted` 下可能无法交接。开发者可在 Windows 构建目录执行 `node scripts/build-official-installer.mjs` 后再打包。
+
+如果清单或助手缺失、摘要不符，或 Windows 应用控制阻止运行，交接会停止。请核对发行包完整性和安全软件记录，必要时按[原路径升级说明](#Windows-原路径升级413)核对旧联接，再使用对应的官方签名安装器或管理员认可的方式更新。
 
 如果更新后版本未变，可查看 `<DSH_HOME>/logs/official-installer/update-*/result.jsonl` 的最后一条记录。`waiting-for-exit` 表示助手仍在等原桌面进程退出，`failed` 会记录失败原因，`installed` 表示安装器返回成功，目标 EXE 的 FileVersion 也符合预期。分包和需要提权的安装由 DSH 官方更新器直接处理，请查看官方安装器日志。
 

@@ -42,11 +42,16 @@ export function RulesSection() {
     rulesApi("status", cwd ? { cwd: cwd } : undefined)
       .then((d) => {
         if (ticket !== statusTicket.current) return;
-        if (d && d.ok) setSt(d);
-        else {
+        if (d?.ok && Array.isArray(d.rules)) {
+          setSt(d);
+          setNotice((prior) =>
+            prior.source === "load" ? { kind: "idle", text: "" } : prior,
+          );
+        } else {
           setSt({ ok: false, rules: [], active: null });
           setNotice({
             kind: "error",
+            source: "load",
             text: tr("err.rules", { error: (d && d.error) || "bad response" }),
           });
         }
@@ -56,6 +61,7 @@ export function RulesSection() {
         setSt({ ok: false, rules: [], active: null });
         setNotice({
           kind: "error",
+          source: "load",
           text: tr("err.rules", { error: e.message }),
         });
       });
@@ -139,6 +145,8 @@ export function RulesSection() {
       className: "dshpp-skel",
       style: { height: 80, margin: 12 },
     });
+  } else if (!st.ok) {
+    list = h(Btn, { onClick: loadStatus }, "重新读取规则");
   } else if (!st.rules || st.rules.length === 0) {
     list = h("p", { className: "dshpp-empty" }, t("rules.empty"));
   } else {
@@ -188,7 +196,14 @@ export function RulesSection() {
               disabled: busy || isActive,
               onClick: (e) => {
                 e.stopPropagation();
-                if (!isActive) doPost("activate", { id: r.id });
+                if (
+                  !isActive &&
+                  window.confirm(
+                    t("rules.activate.confirm", { target: r.target }),
+                  )
+                ) {
+                  doPost("activate", { id: r.id });
+                }
               },
             },
             isActive ? t("btn.inUse") : t("btn.use"),
@@ -250,6 +265,11 @@ export function RulesSection() {
           t("rules.reset"),
         ),
       ),
+    ),
+    h(
+      "p",
+      { className: "dshpp-hint" },
+      "这里管理 $DSH_HOME/rules 中的个人规则。Purge 的内置默认内容可在「提示词」页查看，不占用个人规则。",
     ),
     h(
       "div",
@@ -463,13 +483,21 @@ export function RulesSection() {
                     {
                       kind: "primary",
                       disabled: busy,
-                      onClick: () =>
+                      onClick: () => {
+                        if (
+                          st.active === editId &&
+                          !window.confirm(
+                            t("rules.activate.confirm", { target: editTarget }),
+                          )
+                        )
+                          return;
                         doPost("save", {
                           id: editId,
                           content,
                           name: editName,
                           target: editTarget,
-                        }),
+                        });
+                      },
                     },
                     t("btn.saveRule"),
                   ),

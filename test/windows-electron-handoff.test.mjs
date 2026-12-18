@@ -135,13 +135,13 @@ for (const [scenario, script, exitCode] of [
   }
   assert.equal(state?.phase, 'failed', JSON.stringify(state));
   const log = fs.readFileSync(statePath + '.broker.log', 'utf8');
+  const viaTaskScheduler = /TaskScheduler\.Run task=dsh-purge-handoff-/.test(log);
   assert.match(log, /child_pid=[1-9]\d*|TaskScheduler\.Run task=dsh-purge-handoff-/);
   assert.match(log, /before acknowledging startup|did not acknowledge startup/);
   assert.match(state.detail, /broker_exit_code=1/);
   // On locked-down systems or Task Scheduler handoffs the child exit code may be unknown.
   const observed = /child_exit_code=(\d+|unknown)/.exec(log)?.[1];
-  const expectedStage = /TaskScheduler\.Run task=dsh-purge-handoff-/.test(log) ? 'timeout' : 'child_exit';
-  assert.equal(state.error.stage, expectedStage, JSON.stringify(state));
+  assert.equal(state.error.stage, viaTaskScheduler ? 'timeout' : 'child_exit', JSON.stringify(state));
   assert.equal(state.error.child_exit_code,observed==='unknown'?null:Number(observed));
   assert.equal(state.error.broker_exit_code,1);
   assert.ok(observed === String(exitCode) || observed === 'unknown', log);

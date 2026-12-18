@@ -96,6 +96,13 @@ export const __dshPurgeDrill = (() => {
 .rt-card{border:1px solid color-mix(in srgb,var(--dsw-alias-border-l1,#444) 75%,transparent);border-radius:8px;padding:10px;margin-bottom:10px;
   background:color-mix(in srgb,var(--dsw-alias-bg-layer-2,#2a2a2a) 48%,transparent);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
 .rt-card h4{margin:0 0 6px;font-size:13px}
+.rt-env-head,.rt-env-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.rt-env-head{justify-content:space-between}
+.rt-env-head h4{margin:0}
+.rt-env-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:6px 18px;margin:10px 0}
+.rt-env-line{min-width:0;justify-content:space-between;border-bottom:1px solid var(--dsw-alias-border-l1);padding:5px 0}
+.rt-env-line .rt-tag{white-space:normal;overflow-wrap:anywhere;margin:0}
+.rt-env-note{font-size:12px;line-height:1.6;color:var(--dsw-alias-label-secondary);margin:6px 0 0}
 .rt-textarea{width:100%;min-height:260px;background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l1);
   color:inherit;border-radius:6px;padding:8px;font-size:12.5px;font-family:ui-monospace,Menlo,monospace;
   line-height:1.6;resize:vertical;outline:none;box-sizing:border-box}
@@ -573,7 +580,12 @@ export const __dshPurgeDrill = (() => {
   const api = (req) =>
     fetch(apiUrl("/redteam/api"), {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: {
+        "content-type": "application/json",
+        ...(req.op === "ordinaryInstall"
+          ? { "x-purge-action": "ordinaryInstall" }
+          : {}),
+      },
       body: JSON.stringify(req),
     }).then(async (res) => {
       const text = await res.text().catch(() => "");
@@ -5755,7 +5767,8 @@ export const __dshPurgeDrill = (() => {
     const [openId, setOpenId] = React.useState(null);
     const [detail, setDetail] = React.useState(null);
     const [detailBusy, setDetailBusy] = React.useState(false);
-    const [tplOffset, setTplOffset] = React.useState(0);
+    const [pageError, setPageError] = React.useState(null);
+    const seq = React.useRef(0);
     const tplPageSize = 40;
 
     const query = (over) => {
@@ -5766,7 +5779,7 @@ export const __dshPurgeDrill = (() => {
       )
         ? extra.templateOffset
         : 0;
-      setTplOffset(offset);
+      const ticket = ++seq.current;
       const params = Object.assign(
         {
           q: q.trim() || undefined,
@@ -5782,23 +5795,41 @@ export const __dshPurgeDrill = (() => {
       );
       setBusy(true);
       setMsg(null);
+      setErr(null);
+      setPageError(null);
+      const fail = (reason) => {
+        if (ticket !== seq.current) return;
+        setBusy(false);
+        setData(null);
+        setErr(String(reason || "读取失败"));
+      };
       api(Object.assign({ op: "pocSearch" }, params)).then(
         (r) => {
+          if (ticket !== seq.current) return;
+          if (!r || r.ok === false) return fail(r?.error);
           setBusy(false);
-          if (!r || r.ok === false) {
-            setErr((r && r.error) || "读取失败");
-            return;
+          // 翻页没有得到所请求的位置时，保留上次已确认的页面。
+          if (extra.templateOffset != null) {
+            const page = r.templates;
+            if (
+              page?.offset !== offset ||
+              !Array.isArray(page.items) ||
+              !page.items.length
+            ) {
+              setPageError("未收到所请求的页面，仍显示上次结果。");
+              return;
+            }
+            if (JSON.stringify(page.items) === JSON.stringify(tplItems)) {
+              setPageError("接口重复返回同一页，仍显示上次结果。");
+              return;
+            }
           }
-          setErr(null);
           setData(r);
         },
-        (e) => {
-          setBusy(false);
-          setErr(String((e && e.message) || e));
-        },
+        (e) => fail(e?.message || e),
       );
     };
-    /* 首次进入与刷新键变化时拉全量（检索是显式动作，避免边打字边打接口） */
+    /* 首页可能只有统计信息。 */
     React.useEffect(() => {
       query({
         q: undefined,
@@ -5850,32 +5881,35 @@ export const __dshPurgeDrill = (() => {
       );
     };
 
-    const stats = (data && data.stats) || {
-      total: 0,
-      verified: 0,
-      reused: 0,
-      byKind: [],
-      bySource: [],
-    };
-    const items = (data && data.items) || [];
-    const tpl = (data && data.templates) || {
-      dir: null,
-      total: 0,
-      matched: 0,
-      offset: 0,
-      items: [],
-      byCategory: [],
-    };
+    const stats = data?.stats || {};
+    const items = Array.isArray(data?.items) ? data.items : [];
+    const tpl = data?.templates || {};
+    const count = (n) => (Number.isSafeInteger(n) && n >= 0 ? n : null);
+    const fileCount = count(tpl.total);
+    const tplItems = Array.isArray(tpl.items) ? tpl.items : [];
+    // 文件总数、分类数量和本次匹配数来自不同统计，缺项不能互相代替。
     const tplByCat = new Map(
-      (tpl.byCategory || []).map((c) => [c.code, c.n || 0]),
+      (Array.isArray(tpl.byCategory) ? tpl.byCategory : []).map((c) => [
+        c.code,
+        count(c.n),
+      ]),
     );
-    const catShown = (c) => (c.n || 0) + (tplByCat.get(c.code) || 0);
-    const tplItems = tpl.items || [];
-    const tplMatched = tpl.matched != null ? tpl.matched : tpl.total;
-    const tplStart = Number(tpl.offset) || 0;
+    const localCount = (c) => (fileCount === 0 ? 0 : tplByCat.get(c.code));
+    const categories = Array.isArray(stats.byCategory) ? stats.byCategory : [];
+    const catShown = (c) => {
+      const local = localCount(c);
+      const stored = count(c.n);
+      if (local == null || stored == null) return stored ? "库 " + stored : "—";
+      return String(stored + local);
+    };
+    const tplMatched = count(tpl.matched);
+    const tplStart = count(tpl.offset);
+    const pageKnown =
+      tplMatched != null &&
+      tplStart != null &&
+      tplStart + tplItems.length <= tplMatched;
     const turnTpl = (next) => {
       const offset = Math.max(0, next);
-      setTplOffset(offset);
       query({ templateOffset: offset });
     };
 
@@ -6056,13 +6090,21 @@ export const __dshPurgeDrill = (() => {
         "div",
         { className: "rt-toolbar" },
         h("span", { style: { fontWeight: 600 } }, "知识库 · POC / EXP"),
-        h("span", { className: "rt-tag" }, stats.total + " 条"),
+        h(
+          "span",
+          { className: "rt-tag" },
+          "知识库 " + (count(stats.total) ?? "—"),
+        ),
         h(
           "span",
           { className: "rt-tag rt-tag-live" },
-          "已验证 " + stats.verified,
+          "已验证 " + (count(stats.verified) ?? "—"),
         ),
-        h("span", { className: "rt-tag" }, "累计复用 " + (stats.reused || 0)),
+        h(
+          "span",
+          { className: "rt-tag" },
+          "累计复用 " + (count(stats.reused) ?? "—"),
+        ),
         (stats.uncategorized || 0) > 0 &&
           (stats.uncategorized || 0) !== stats.total
           ? h(
@@ -6075,11 +6117,11 @@ export const __dshPurgeDrill = (() => {
               "未归类 " + stats.uncategorized,
             )
           : null,
-        tpl.total
+        data
           ? h(
               "span",
               { className: "rt-tag rt-tag-passive" },
-              "本机模板 " + tpl.total,
+              "本机文件 " + (fileCount ?? "—"),
             )
           : null,
         h("div", { className: "rt-spacer" }),
@@ -6102,8 +6144,11 @@ export const __dshPurgeDrill = (() => {
       h(
         "div",
         { className: "rt-kb-cats" },
-        (stats.byCategory || [])
-          .filter((c) => catShown(c) > 0 || POC_CAT_ORDER.includes(c.code))
+        categories
+          .filter(
+            (c) =>
+              c.n > 0 || localCount(c) > 0 || POC_CAT_ORDER.includes(c.code),
+          )
           .map((c) =>
             h(
               "span",
@@ -6113,9 +6158,9 @@ export const __dshPurgeDrill = (() => {
                 title:
                   (c.hint || POC_CAT_NAME[c.code] || c.code) +
                   " · 本机模板 " +
-                  (tplByCat.get(c.code) || 0) +
+                  (localCount(c) ?? "未提供") +
                   " · 知识库 " +
-                  (c.n || 0) +
+                  (count(c.n) ?? "未提供") +
                   (c.verified ? "（已验证 " + c.verified + "）" : ""),
                 onClick: () => {
                   const next = category === c.code ? "" : c.code;
@@ -6123,7 +6168,7 @@ export const __dshPurgeDrill = (() => {
                   query({ category: next || undefined });
                 },
               },
-              h("b", null, String(catShown(c))),
+              h("b", null, catShown(c)),
               h(
                 "span",
                 null,
@@ -6174,12 +6219,13 @@ export const __dshPurgeDrill = (() => {
             },
           },
           h("option", { value: "" }, "全部来源靶标"),
-          (stats.byEngagement || []).map((e) =>
-            h(
-              "option",
-              { key: e.engagement, value: e.engagement },
-              e.engagement + "（" + e.n + "）",
-            ),
+          (Array.isArray(stats.byEngagement) ? stats.byEngagement : []).map(
+            (e) =>
+              h(
+                "option",
+                { key: e.engagement, value: e.engagement },
+                e.engagement + "（" + e.n + "）",
+              ),
           ),
         ),
         h("input", {
@@ -6237,12 +6283,30 @@ export const __dshPurgeDrill = (() => {
       err
         ? h(
             "div",
-            { className: "rt-err" },
-            /engagement required|unknown op/i.test(err)
-              ? /* 老 host 还没有知识库接口：讲清怎么恢复，别让人对着 "engagement required" 发懵 */
-                "知识库接口由 host 侧提供，当前宿主还是旧进程 —— 请完全退出后重新打开（官方 exe / 社区版 / dsh web 任一），再刷新页面。"
-              : err,
+            { className: "rt-err", role: "alert" },
+            "知识库读取失败 · " + err,
           )
+        : null,
+      data && !busy
+        ? h(
+            "div",
+            { className: "rt-foot", role: "status" },
+            !Array.isArray(tpl.items)
+              ? "未收到本机文件明细。"
+              : !tplItems.length && fileCount > 0
+                ? "本机统计到 " + fileCount + " 个文件，本次没有返回本机记录。"
+                : "本页返回本机记录 " + tplItems.length + " 条。",
+            categories.length === 0
+              ? "未收到分类统计。"
+              : categories.some(
+                    (c) => localCount(c) == null || count(c.n) == null,
+                  )
+                ? "分类统计不完整。「—」表示总数未知，「库」仅计知识库记录。"
+                : null,
+          )
+        : null,
+      pageError
+        ? h("div", { className: "rt-err", role: "alert" }, pageError)
         : null,
       !err && data && data.dbPath
         ? h(
@@ -6317,13 +6381,16 @@ export const __dshPurgeDrill = (() => {
               h(
                 "div",
                 { className: "rt-ap-sub" },
-                "本机 nuclei 模板 · " +
-                  (tplStart + 1) +
-                  "–" +
-                  (tplStart + tplItems.length) +
-                  " / " +
-                  tplMatched +
-                  "（直接 `nuclei -t <模板路径>`）",
+                pageKnown
+                  ? "本机记录 · " +
+                      (tplStart + 1) +
+                      "–" +
+                      (tplStart + tplItems.length) +
+                      " / " +
+                      tplMatched
+                  : "本机记录 · 本次返回 " +
+                      tplItems.length +
+                      " 条。分页信息缺失或不一致，无法确认页码。",
               ),
               tplItems.map((t, i) =>
                 h(
@@ -6366,7 +6433,8 @@ export const __dshPurgeDrill = (() => {
                   "button",
                   {
                     className: "rt-btn",
-                    disabled: busy || tplStart <= 0,
+                    disabled:
+                      busy || !pageKnown || !!pageError || tplStart <= 0,
                     onClick: () => turnTpl(tplStart - tplPageSize),
                   },
                   "上一页",
@@ -6375,7 +6443,11 @@ export const __dshPurgeDrill = (() => {
                   "button",
                   {
                     className: "rt-btn",
-                    disabled: busy || tplStart + tplItems.length >= tplMatched,
+                    disabled:
+                      busy ||
+                      !pageKnown ||
+                      !!pageError ||
+                      tplStart + tplItems.length >= tplMatched,
                     onClick: () => turnTpl(tplStart + tplPageSize),
                   },
                   "下一页",
@@ -6390,39 +6462,22 @@ export const __dshPurgeDrill = (() => {
                 : null,
             )
           : null,
-        data === null ? h("div", { className: "rt-empty" }, "加载中…") : null,
-        data !== null && !items.length && !tplItems.length
+        busy
+          ? h(
+              "div",
+              { className: "rt-empty", role: "status" },
+              data ? "正在刷新，仍显示上次结果…" : "加载中…",
+            )
+          : null,
+        data && !busy && !items.length && !tplItems.length
           ? h(
               "div",
               { className: "rt-empty" },
-              h(
-                "div",
-                null,
-                q || kind || verifiedOnly
-                  ? "没有命中：换个关键字再试，或去互联网找 / 自己手搓后回填。"
-                  : tpl.total
-                    ? "POC/EXP 库还是空的；本机已有 " +
-                      tpl.total +
-                      " 个 nuclei 模板，但这一页没有列出来。请完全退出后重新打开客户端。"
-                    : tpl.dir
-                      ? "知识库还是空的（本机模板目录存在但没有 yaml，请跑 nuclei -update-templates）。"
-                      : "知识库还是空的。本机也还没有 nuclei 模板库 —— 在演练机上跑 setup.sh 或 `nuclei -update-templates`，装好后这里会出现「本机模板 N」。",
-              ),
-              h(
-                "div",
-                { style: { marginTop: 6, fontSize: 12 } },
-                "打 Nday/1day 的标准顺序：① redteam_poc_search 先查这里（顺带搜本机 nuclei 模板库）→ ② 都没有就互联网搜索（web_search / GitHub / ExploitDB / 厂商公告）或自己手搓 → ③ 在真实目标上验证有效后 redteam_poc_add 回填，后面的靶标直接就能用。",
-              ),
-              data.dbPath
-                ? h(
-                    "div",
-                    {
-                      style: { marginTop: 6, fontSize: 11 },
-                      className: "rt-mono",
-                    },
-                    "知识库文件：" + data.dbPath,
-                  )
-                : null,
+              !Array.isArray(data.items)
+                ? "未收到知识库列表。"
+                : stats.total === 0
+                  ? "知识库暂无记录。"
+                  : "当前页没有知识库记录。",
               tpl.dir
                 ? h(
                     "div",
@@ -6445,6 +6500,202 @@ export const __dshPurgeDrill = (() => {
           "全局共享（跨靶标）｜ 落盘：pocs/<code>/ ｜ 只收录通用可复用的 POC/EXP，靶标专用脚本走「攻击文件」",
         ),
       ),
+    );
+  }
+
+  function EnvironmentCheck() {
+    const [report, setReport] = React.useState(null);
+    const [selected, setSelected] = React.useState([]);
+    const [confirming, setConfirming] = React.useState(false);
+    const [busy, setBusy] = React.useState(false);
+    const [error, setError] = React.useState("");
+    const job = report?.job;
+    const running = !!job?.running;
+    const disabled = busy || running;
+    const chosen =
+      report?.items.filter((item) => selected.includes(item.id)) || [];
+
+    // Do not call EnvTab.load here. Its normal purpose is to replace the draft.
+    const read = async (install = false) => {
+      setBusy(true);
+      setError("");
+      setConfirming(false);
+      try {
+        const r = await api(
+          install
+            ? { op: "ordinaryInstall", confirmed: true, ids: selected }
+            : { op: "ordinaryCheck" },
+        );
+        if (!r?.ok || !Array.isArray(r.items) || !Array.isArray(r.checks))
+          throw Error(r?.error || "宿主未返回自检结果，请核对插件版本。");
+        setReport(r);
+        setSelected(
+          r.items.filter((item) => item.installable).map((item) => item.id),
+        );
+      } catch (e) {
+        setError(
+          (install ? "安装状态未确认，请重新自检。" : "自检失败。") + e.message,
+        );
+        setReport(null);
+      } finally {
+        setBusy(false);
+      }
+    };
+    React.useEffect(() => {
+      if (!running || busy) return;
+      const timer = setTimeout(() => read(), 1800);
+      return () => clearTimeout(timer);
+    }, [running, busy, report]);
+
+    return h(
+      "section",
+      { className: "rt-card", "aria-label": "基础环境" },
+      h(
+        "div",
+        { className: "rt-env-head" },
+        h(
+          "h4",
+          null,
+          "基础环境",
+          report ? " · " + platformLabel(platformDisplay(report.platform)) : "",
+        ),
+        h(
+          "button",
+          { className: "rt-btn", disabled, onClick: () => read() },
+          running ? "正在安装…" : busy ? "检查中…" : "一键环境自检",
+        ),
+      ),
+      h(
+        "p",
+        { className: "rt-env-note" },
+        "只读检查 DSH 所在设备的运行环境和已保存配置。不会保存表单、执行检测到的命令或修改代理。",
+      ),
+      error && h("p", { className: "rt-err", role: "alert" }, error),
+      report &&
+        h(
+          React.Fragment,
+          null,
+          h(
+            "div",
+            { className: "rt-env-grid" },
+            [...report.checks, ...report.items].map((item) =>
+              h(
+                "div",
+                { key: item.label, className: "rt-env-line" },
+                item.installable
+                  ? h(
+                      "label",
+                      null,
+                      h("input", {
+                        type: "checkbox",
+                        disabled: disabled || confirming,
+                        checked: selected.includes(item.id),
+                        onChange: (e) =>
+                          setSelected(
+                            e.target.checked
+                              ? [...selected, item.id]
+                              : selected.filter((id) => id !== item.id),
+                          ),
+                      }),
+                      " ",
+                      item.label,
+                    )
+                  : h("span", null, item.label),
+                h(
+                  "span",
+                  {
+                    className:
+                      "rt-tag " +
+                      (item.issue || item.present === false
+                        ? "rt-tag-warn"
+                        : "rt-tag-live"),
+                  },
+                  item.detail,
+                ),
+              ),
+            ),
+          ),
+          h(
+            "div",
+            { role: "status" },
+            running &&
+              h("p", null, "正在处理 ", job.current, "，完成后自动复查。"),
+            job &&
+              !running &&
+              h("div", { className: "rt-env-note" }, "最近安装结果"),
+            job?.results.map((result) =>
+              h(
+                "div",
+                {
+                  key: result.label,
+                  className: result.error ? "rt-err" : "rt-env-note",
+                },
+                result.label,
+                " · ",
+                result.error || result.status,
+              ),
+            ),
+            job?.error && h("div", { className: "rt-err" }, job.error),
+          ),
+          !running &&
+            report.items.some((item) => !item.present) &&
+            h(
+              "p",
+              { className: "rt-env-note" },
+              report.blocked ||
+                "仅勾选需要补装的普通依赖。未找到表示当前宿主未在常用目录或搜索路径中发现该命令。",
+            ),
+          !running &&
+            report.items.some((item) => item.installable) &&
+            (confirming
+              ? h(
+                  "div",
+                  null,
+                  h(
+                    "p",
+                    null,
+                    "将通过 ",
+                    report.manager,
+                    " 在 DSH 所在设备安装 ",
+                    chosen.map((item) => item.label).join("、"),
+                    "。包管理器可能同时安装所需的依赖。已有项会跳过，不自动提权。",
+                  ),
+                  h(
+                    "div",
+                    { className: "rt-env-head" },
+                    h(
+                      "button",
+                      {
+                        className: "rt-btn",
+                        disabled,
+                        onClick: () => setConfirming(false),
+                      },
+                      "取消",
+                    ),
+                    h(
+                      "button",
+                      {
+                        className: "rt-btn rt-btn-primary",
+                        disabled: disabled || !chosen.length,
+                        onClick: () => read(true),
+                      },
+                      "确认安装",
+                    ),
+                  ),
+                )
+              : h(
+                  "button",
+                  {
+                    className: "rt-btn rt-btn-primary",
+                    style: { marginTop: 8 },
+                    disabled: disabled || !chosen.length,
+                    onClick: () => setConfirming(true),
+                  },
+                  "安装所选依赖（",
+                  chosen.length,
+                  "）",
+                )),
+        ),
     );
   }
 
@@ -6660,6 +6911,7 @@ export const __dshPurgeDrill = (() => {
               msg.err || msg.ok,
             )
           : null,
+        h(EnvironmentCheck),
         h(
           "div",
           {

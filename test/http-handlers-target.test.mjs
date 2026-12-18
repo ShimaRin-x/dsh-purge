@@ -109,7 +109,7 @@ function makeInstall(root, { layout = "next", complete = true, identity = null }
   return { resources, physicalHost, sealedHost, home };
 }
 
-async function boot(fx, { maintenanceOnly = false, startup = false } = {}) {
+async function boot(fx, { maintenanceOnly = false, startup = false, config = {}, services = {} } = {}) {
   const saved = {
     DSH_HOME: process.env.DSH_HOME,
     DSH_BASE: process.env.DSH_BASE,
@@ -138,12 +138,13 @@ async function boot(fx, { maintenanceOnly = false, startup = false } = {}) {
   }
   await ctx.plugin(Connection);
   await ctx.plugin(Web);
-  if (startup) apply(ctx, {enabled:true, autoApplyOnStart:true});
+  for (const [key,value] of Object.entries(services)) ctx.provide(key,value);
+  if (startup) apply(ctx, {enabled:true, autoApplyOnStart:true, ...config});
   else if (maintenanceOnly) apply(ctx, { enabled: false });
-  else installWebServer(ctx, {});
+  else installWebServer(ctx, config);
   await new Promise((resolve) => setTimeout(resolve, 250));
 
-  const read = async (name, { method = "GET", expected = 200 } = {}) => {
+  const read = async (name, { method = "GET", expected = 200, body = {} } = {}) => {
     const spec = ctx.webServer.routes.get("/dsh-purge/" + name);
     assert.ok(spec, `路由 /dsh-purge/${name} 未注册`);
     const response = {
@@ -158,7 +159,7 @@ async function boot(fx, { maintenanceOnly = false, startup = false } = {}) {
     };
     await spec.handler({
       method, headers: { host: "127.0.0.1:3080" },
-      async *[Symbol.asyncIterator]() { yield Buffer.from("{}"); },
+      async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(body)); },
     }, response);
     assert.equal(response.code, expected, String(response.body).slice(0, 300));
     return JSON.parse(response.body);
@@ -579,5 +580,104 @@ test("restore refuses an incomplete host and reports nested launcher failures", 
     assert.equal(errors.length,2);
     assert.match(errors.join("\n"),/runtime.*locked/);
     assert.match(errors.join("\n"),/cmd.*EACCES/);
+  } finally {await dispose();}
+});
+
+test("allowlist blocks shared writes, distinguishes native matches and preserves pause/resume", async () => {
+  const fx=makeInstall(path.join(TMP,"whitelist"));
+  const config={presetMode:"allowlist", includePresets:["Work"]};
+  const patch=path.join(fx.home,"profiles/desktop/cordis.patch.yml");
+  const data="- id: dsh-purge\n  config: {presetMode: allowlist, includePresets: [Work]}\n";
+  write(patch,data);
+  const file=path.join(fx.physicalHost,"dsh-agent-instructions/lib/index.js");
+  write(file,"// original");
+  write(file+".dshpurge.bak","// original");
+  const first=await boot(fx,{config});
+  try {
+    const status=await first.read("status");
+    assert.equal(status.runtime_only,true);
+    assert.equal(status.shared_patch_detected,false);
+    assert.equal(status.preset_count,1);
+    write(file,"// [dsh-purge] fixture");
+    assert.equal((await first.read("status")).shared_patch_detected,true);
+    assert.match((await first.read("apply",{method:"POST",expected:409})).error,/白名单/);
+    const {reapplyInstalled}=await import("../lib/reapply.js");
+    assert.equal((await reapplyInstalled()).skipped,"preset-allowlist");
+    assert.equal(fs.readFileSync(file,"utf8"),"// [dsh-purge] fixture");
+    const restore=await first.read("revert",{method:"POST"});
+    assert.equal(restore.complete,true);
+    assert.equal((await first.read("status")).shared_patch_detected,false);
+    assert.equal((await first.read("pause",{method:"POST"})).complete,true);
+  } finally {await first.dispose();}
+  const second=await boot(fx,{config,startup:true});
+  try {
+    const result=await second.read("apply",{method:"POST"});
+    assert.equal(result.resumed,true);
+    assert.equal(result.applied,0);
+    assert.equal(fs.readFileSync(file,"utf8"),"// original");
+    assert.equal(fs.readFileSync(patch,"utf8"),data);
+  } finally {await second.dispose();}
+});
+
+test("preset save preflights the whole host, rolls back failed edits and preserves the shell", async () => {
+  const fx=makeInstall(path.join(TMP,"preset-save"),{layout:"official"});
+  const shell=path.join(fx.resources,"app/out/main/index.js");
+  const personal=path.join(fx.home,".agent-presets/unrestricted/agent.cordis.yml");
+  const protectedFiles=[shell,personal,path.join(fx.home,"prompt-inject.md")];
+  for(const file of protectedFiles) {
+    write(file,"// [dsh-purge] keep");
+    write(file+".dshpurge.bak","// keep backup");
+  }
+  const {ALL_PATCHES}=await import("../lib/core.js");
+  const {pattern,replace}=ALL_PATCHES.find(p=>p.id===89).replacements[0];
+  const file=write(path.join(fx.physicalHost,"dsh-tool-ask-user/lib/index.js"),replace);
+  const backup=file+".dshpurge.bak";
+  const entry={options:{name:"dsh-purge-community"}};
+  let saved={enabled:true,custom:"untouched"}, refuse=true, edits=0;
+  const {read,dispose}=await boot(fx,{config:{...saved},services:{
+    loader:{entries:()=>[entry]},
+    agentPresets:{list:()=>[{id:"Work"}]},
+    configEditor:{edit:async (owner,edit)=>{
+      assert.equal(owner,entry);
+      assert.equal(fs.readFileSync(file,"utf8"),pattern);
+      edits++;
+      if(refuse) throw Error("editor refused");
+      saved=edit(saved);
+    }},
+  }});
+  try {
+    const {base}=await read("presets");
+    const body={presetMode:"allowlist",includePresets:["Work"],base,applyScope:true};
+    const submit=(changes={},expected=409)=>read("presets",{method:"POST",expected,body:{...body,...changes}});
+    assert.match((await submit({applyScope:false})).error,/刷新/);
+    assert.match((await submit()).error,/缺少.*备份/);
+    write(backup,"");
+    assert.match((await submit()).error,/Invalid backup/);
+    write(backup,pattern);
+    write(file,replace+" personal edit");
+    assert.match((await submit()).error,/不一致|不匹配/);
+    assert.equal(edits,0);
+    write(file,replace);
+    assert.match((await submit()).error,/editor refused/);
+    assert.equal(fs.readFileSync(file,"utf8"),replace);
+    assert.equal((await read("presets")).restart_required,false);
+    refuse=false;
+    const first=await submit({},200);
+    assert.equal(first.transition.restored,1);
+    assert.equal(first.transition.restart_required,true);
+    assert.equal((await read("presets")).restart_required,true);
+    assert.equal(saved.custom,"untouched");
+    assert.deepEqual(saved.includePresets,["Work"]);
+    assert.match((await submit()).error,/刷新/);
+    const again=await submit({base:first.base, includePresets:[]},200);
+    assert.equal(again.transition.restored,0);
+    assert.equal(again.restart_required,true);
+    assert.deepEqual(saved.includePresets,[]);
+    assert.equal(fs.readFileSync(file,"utf8"),pattern);
+    assert.equal(fs.readFileSync(backup,"utf8"),pattern);
+    for(const protectedFile of protectedFiles){
+      assert.equal(fs.readFileSync(protectedFile,"utf8"),"// [dsh-purge] keep");
+      assert.equal(fs.readFileSync(protectedFile+".dshpurge.bak","utf8"),"// keep backup");
+    }
   } finally {await dispose();}
 });

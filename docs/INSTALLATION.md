@@ -1,6 +1,6 @@
 # 安装、升级与故障排查
 
-当前版本 **1.8.15**。面向用户与协助安装的 Agent。支持的安装器环境：Linux CLI/Web；macOS Desktop；Windows 11 的 PowerShell 5.1/7。完整 Windows 宿主补丁及界面验收与安装器测试分开，不能因安装通过就宣称全部功能正常。
+当前版本 **1.9.8**。面向用户与协助安装的 Agent。支持的安装器环境：Linux CLI/Web；macOS Desktop；Windows 11 的 PowerShell 5.1/7。完整 Windows 宿主补丁及界面验收与安装器测试分开，不能因安装通过就宣称全部功能正常。
 
 ## 安装前
 
@@ -77,9 +77,9 @@ Windows 的 `DSH Desktop.exe` 与旧 `DeepSeek Harness.exe` 都可作为候选�
 
 `sealed_host: true` 表示在 `app.asar` 中识别到宿主，尚不是可写解包目录。诊断不再把它当作“没有宿主”，也不会把虚拟归档路径交给直接文件写入。已有解包目录损坏时，继续报告缺失或读取失败。
 
-插件的「更新通道」可保存可选 HTTPS 镜像前缀，如 `https://gh-proxy.org/`。镜像覆盖发行查询、raw 元数据与包传输；GitHub Token 不发给镜像，包括镜像发起的重定向。代理与镜像可同时使用，只影响插件更新请求，不改系统或模型代理。显式清空镜像后停用；旧配置未声明此字段时继续兼容 `PURGE_GH_MIRROR`。
+插件的「更新通道」可保存可选 HTTPS 镜像前缀，如 `https://gh-proxy.org/`。镜像可传输安装包、历史列表与 raw 元数据。GitHub Token 不发给镜像及其重定向。代理与镜像可同时使用，只影响插件更新请求，不改系统或模型代理。显式清空镜像后停用；旧配置未声明此字段时继续兼容 `PURGE_GH_MIRROR`。
 
-**镜像不是校验来源**：安装仍需经 GitHub 官方接口取得发行摘要，旧发行必要时读取官方 SHA256SUMS。可通过现有更新代理连接 GitHub。官方校验不可达时停止，不接受镜像自报摘要，不关闭 TLS 或 SHA256。首次安装脚本的下载路径与插件内更新通道分开，不能声称尚未安装的插件能读取其更新设置。
+一键安装和稳定版查新读取 GitHub 官方最新发行的 SHA256SUMS.txt，按版本下载并校验，不消耗匿名 API 额度。点「历史版本」才查询发行列表。旧包只有 GitHub 摘要时仍须通过官方接口核验。官方校验不可用时停止，不接受镜像提供的摘要。首次安装沿用当前网络环境，不读取插件设置。
 
 ## 先区分官方入口和社区安装器
 
@@ -297,7 +297,9 @@ macOS 不复制顶层 `Info.plist`，不创建 `.app` 路径，不通过 Finder�
 
 从 DSH 确认安装官方桌面更新后，社区版会在 desktop 和 web profile 中查找交接助手，兼容两个包名 `dsh-purge-community` 和 `dsh-purge`。普通单文件更新会先比对官方更新器提供的 SHA512、目标版本和 DeepSeek 的 Authenticode 发布者，等待桌面正常退出，再运行安装器。整个过程不自动重写更新后的宿主。
 
-包含 `lib/official-installer.exe` 的发行 TGZ 由 Windows 构建任务生成助手并写入 SHA256 清单。助手使用 .NET Framework 和 Windows PowerShell 5.1 的系统命令验签、等待安装完成，不加载 PowerShell 脚本文件，不修改执行策略。未构建的 Git 或源码 ZIP 安装仍使用原脚本助手，在 `Restricted` 下可能无法交接。开发者可在 Windows 构建目录执行 `node scripts/build-official-installer.mjs` 后再打包。
+发行 TGZ 必须包含 Windows 构建任务生成的 `lib/official-installer.exe` 和匹配的 SHA256 清单。助手使用 .NET Framework 和 Windows PowerShell 5.1 的系统命令验签、等待安装完成，不加载 PowerShell 脚本文件，不修改执行策略。
+
+只有保留 `lib/official-installer.source` 标记的未构建 Git 工作树或源码 ZIP 才能在清单摘要为 `null` 且没有 EXE 时使用原脚本助手，在 `Restricted` 下可能无法交接。`npm pack` 会排除该标记。手工发版时，先在 Windows 运行 `node scripts/build-official-installer.mjs`，再运行 `npm pack --ignore-scripts` 和 `node scripts/smoke.mjs --release` 校验最终 TGZ。普通开发用的 smoke 允许未构建的包，不能替代发版校验。
 
 如果清单或助手缺失、摘要不符，或 Windows 应用控制阻止运行，交接会停止。请核对发行包完整性和安全软件记录，必要时按[原路径升级说明](#Windows-原路径升级413)核对旧联接，再使用对应的官方签名安装器或管理员认可的方式更新。
 

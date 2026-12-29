@@ -1,7 +1,76 @@
 # Both the real installer and the legacy junction are confined to a fresh hosted VM.
-param([ValidateSet('legacy','control','migrated','dual','rc5-control','rc5-live','rc5-backup','rc5-guard')][string]$Mode)
+param([ValidateSet('legacy','control','migrated','dual','rc5-control','rc5-live','rc5-backup','rc5-guard','candidate')][string]$Mode,
+      [string]$Candidate)
 $ErrorActionPreference = 'Stop'
-if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Hosted Windows only' }
+if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -notin 'Windows','macOS') { throw 'Hosted desktop checks only' }
+
+# The hosted download must not depend on a separate curl process per chunk.
+# One bounded client handles the probe and body. Callers verify the final
+# digest and publisher independently before launching anything.
+function Save-DesktopInstaller([string]$Url, [string]$Path) {
+    $chunk = 16MB
+    $client = [System.Net.Http.HttpClient]::new()
+    $client.MaxResponseContentBufferSize = $chunk
+    $client.Timeout = [timespan]::FromSeconds(120)
+    $size = 0L
+    try {
+        foreach ($probe in $true,$false) {
+            $parts = if ($probe) { 0 } else { 0..([int][Math]::Ceiling($size / $chunk) - 1) }
+            $received = @($parts | ForEach-Object -ThrottleLimit 4 -Parallel {
+                $ErrorActionPreference = 'Stop'
+                $index = $_
+                $first = $index * $using:chunk
+                $last = if ($using:probe) { 0L } else { [Math]::Min([long]($first + $using:chunk - 1), $using:size - 1) }
+                $http = $using:client
+                for ($attempt = 1; $attempt -le 3; $attempt++) {
+                    $request = [System.Net.Http.HttpRequestMessage]::new('GET', $using:Url)
+                    $request.Headers.Range = [System.Net.Http.Headers.RangeHeaderValue]::new($first, $last)
+                    $response = $null
+                    try {
+                        $response = $http.Send($request)
+                        $range = $response.Content.Headers.ContentRange
+                        if ([int]$response.StatusCode -ne 206 -or $range.Unit -ne 'bytes' -or
+                            $range.From -ne $first -or $range.To -ne $last -or !$range.HasLength -or
+                            (!$using:probe -and $range.Length -ne $using:size)) {
+                            throw "HTTP $([int]$response.StatusCode), Content-Range '$range'"
+                        }
+                        $bytes = $response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
+                        if ($bytes.Length -ne $last - $first + 1) { throw "Received $($bytes.Length) bytes" }
+                        break
+                    } catch {
+                        $failure = "Installer download failed for $using:Url bytes $first-$last (attempt $attempt): $_"
+                        if ($attempt -eq 3) { throw $failure }
+                        Write-Warning $failure
+                        Start-Sleep -Seconds $attempt
+                    } finally {
+                        if ($response) { $response.Dispose() }
+                        $request.Dispose()
+                    }
+                }
+                if ($using:probe) { return $range.Length }
+                [IO.File]::WriteAllBytes("$using:Path.part$index", $bytes)
+                return $bytes.Length
+            })
+            if ($received.Count -ne $parts.Count) { throw "Incomplete installer download for $Url" }
+            if ($probe) {
+                $size = [long]$received[0]
+                if ($size -le 0 -or $size -gt 512MB) { throw "Unexpected installer size $size for $Url" }
+            }
+        }
+    } finally { $client.Dispose() }
+    $output = [IO.File]::Create($Path)
+    try {
+        foreach ($i in $parts) {
+            $part = "$Path.part$i"
+            $inputFile = [IO.File]::OpenRead($part)
+            try { $inputFile.CopyTo($output) } finally { $inputFile.Dispose() }
+            [IO.File]::Delete($part)
+        }
+    } finally { $output.Dispose() }
+}
+if ($MyInvocation.InvocationName -eq '.') { return }
+if ($env:RUNNER_OS -ne 'Windows') { throw 'Hosted Windows only' }
+
 $root = Join-Path $env:RUNNER_TEMP ('same-path-' + [guid]::NewGuid())
 New-Item -ItemType Directory $root | Out-Null
 $target = Join-Path $root 'DSH'
@@ -10,14 +79,46 @@ $runtime = Join-Path $resources 'runtime'
 $link = Join-Path $resources 'app/runtime'
 $exe = Join-Path $target 'DeepSeek Harness.exe'
 $env:DSH_HOME = Join-Path $root 'profile'
-function Install-Signed([string]$Version,[string]$Channel,[string]$Hash,[string]$Flags) {
+function Install-Signed([string]$Version,[string]$Channel,[string[]]$Hash,[string]$Flags) {
     $file = Join-Path $root "$Version.exe"
-    curl.exe -fsSL --retry 2 --max-time 300 -o $file "https://download.deepseek.com/dsh-desk/bin/win-x64/${Channel}deepseek-harness-$Version-win-x64.exe"
-    if ($LASTEXITCODE -or (Get-FileHash $file).Hash -ne $Hash) { throw "Incorrect installer digest $Version" }
+    Save-DesktopInstaller "https://download.deepseek.com/dsh-desk/bin/win-x64/${Channel}deepseek-harness-$Version-win-x64.exe" $file
+    if ((Get-FileHash $file).Hash -notin $Hash) { throw "Incorrect installer digest $Version" }
     $sig = Get-AuthenticodeSignature $file
     if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.GetNameInfo('SimpleName',$false) -ne 'Hangzhou DeepSeek Artificial Intelligence Co., Ltd.') { throw 'Unexpected signer' }
     $proc = Start-Process $file -ArgumentList ("${Flags}/S /D=" + $target) -Wait -PassThru
     if ($proc.ExitCode -ne 0 -or (Get-Item $exe).VersionInfo.FileVersion -ne $Version) { throw "Installer failed $Version" }
+}
+if ($Mode -eq 'candidate') {
+    $pkg = (Resolve-Path -LiteralPath $Candidate).Path
+    $baseline = Join-Path $root 'baseline.tgz'
+    curl.exe -fsSL --retry 2 --max-time 120 -o $baseline https://github.com/kingcharleslzy-ai/dsh-purge/releases/download/v1.8.17/dsh-purge-community-1.8.17.tgz
+    if ($LASTEXITCODE) { throw 'Historical plugin download failed' }
+    # Keep the legacy install and #657 upgrade origin. Follow the newest pinned
+    # stable desktop, never a moving network URL or a preview installer.
+    $plan = node --input-type=module -e @'
+import {windowsRuntimes} from "./lib/windows-runtime-releases.mjs";
+import {versionIsNewer} from "./lib/update-state.js";
+const start = "0.3.0-rc.2";
+let latest = start;
+for (const [v, build] of windowsRuntimes) {
+  if (build.channel === "stable/" && versionIsNewer(v,latest)) latest = v;
+}
+if (latest === start) throw Error("No pinned Desktop upgrade target");
+const steps = {before:"0.2.2-rc.5", upgrade:start, after:latest};
+console.log(JSON.stringify(Object.entries(steps).map(([step,version])=>({step,version,...windowsRuntimes.get(version)}))));
+'@ | ConvertFrom-Json
+    if ($LASTEXITCODE -or $plan.Count -ne 3) { throw 'Missing official build information' }
+    $env:TEMP = $env:TMP = $env:RUNNER_TEMP
+    foreach ($build in $plan) {
+        $step = $build.step
+        $release = $build.version
+        $flags = if ($step -eq 'before') { '' } else { '--updated ' }
+        $hashes = @($build.installer) + @($build.alternateInstallers | ForEach-Object { $_.installer })
+        Install-Signed $release $build.channel $hashes $flags
+        node test/fixtures/windows-lifecycle.mjs $step $root $pkg $release
+        if ($LASTEXITCODE) { throw "Desktop lifecycle failed on $release" }
+    }
+    return
 }
 if ($Mode -eq 'dual' -or $Mode -like 'rc5-*') {
     Install-Signed '0.2.1-rc.2' '' '72e4a8579f11b5428dd0a1506532777924adba7ecaacc710a7e429085796537f' ''

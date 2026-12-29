@@ -7,7 +7,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { spawn, spawnSync } from 'node:child_process';
-import { WINDOWS_ASAR_HANDOFF_PS1 as script, scheduleWindowsAsarHandoff, readWindowsAsarHandoff } from '../lib/windows-asar-handoff.js';
+import { sourceHandoffScript, scheduleWindowsAsarHandoff as schedule, readWindowsAsarHandoff, confirmWindowsAsarHandoff } from '../lib/windows-asar-handoff.js';
+// This suite exercises the unbuilt source launcher, including its injected broker faults.
+const script = sourceHandoffScript();
+const scheduleWindowsAsarHandoff = (target, io) => schedule(target, {selectWorker:()=>null, ...io});
 const temp = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'purge handoff 中文 ')));
 const powershell=process.env.PURGE_TEST_POWERSHELL || 'powershell.exe';
 const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -96,8 +99,27 @@ test('real Windows PowerShell: locked archive retries, timeout and changed archi
   // Keep a known executable alive so we can replace the archive between ready
   // and quit, simulating an official update during the handoff window.
   const exe=path.join(f.root,'holder.exe');fs.copyFileSync(process.execPath,exe);const holderReady=path.join(f.root,'holder-ready');const holder=spawn(exe,['-e',"require('node:fs').writeFileSync(process.argv[1],'ready');setInterval(()=>{},1000)",holderReady],{stdio:'ignore'});
-  fs.rmSync(state);helper=spawn(powershell,['-NoProfile','-File',ps,'-ExePath',exe,'-AsarPath',f.asar,'-StatePath',state,'-Token','changed','-TimeoutSeconds','10','-PollMilliseconds','100'],{stdio:'ignore'});
-  try {await until(()=>fs.existsSync(holderReady));await until(()=>readWindowsAsarHandoff(f.asar)?.phase==='waiting_for_quit');fs.writeFileSync(f.asar,'new official archive');holder.kill();await until(()=>readWindowsAsarHandoff(f.asar)?.phase==='failed');assert.match(readWindowsAsarHandoff(f.asar).detail,/Archive changed/);assert.equal(fs.readFileSync(f.asar,'utf8'),'new official archive');}
+  // As in the first lifecycle above, start the bounded quit wait only after
+  // the fixture host is ready. Its cold start can outlast the helper timeout.
+  try {
+    await until(()=>fs.existsSync(holderReady));
+    fs.rmSync(state);
+    helper=spawn(powershell,['-NoProfile','-File',ps,'-ExePath',exe,'-AsarPath',f.asar,'-StatePath',state,'-Token','changed','-TimeoutSeconds','10','-PollMilliseconds','100'],{stdio:'ignore'});
+    const waitFor = phase => until(()=>{
+      const row=readWindowsAsarHandoff(f.asar);
+      if (row?.phase===phase) return true;
+      if (helper.exitCode!==null || ['failed','complete','expired'].includes(row?.phase)) {
+        throw Error(JSON.stringify({expected:phase,observed:row?.phase,error:row?.error,exit:helper.exitCode}));
+      }
+      return false;
+    });
+    await waitFor('waiting_for_quit');
+    fs.writeFileSync(f.asar,'new official archive');
+    holder.kill();
+    await waitFor('failed');
+    assert.match(readWindowsAsarHandoff(f.asar).detail,/Archive changed/);
+    assert.equal(fs.readFileSync(f.asar,'utf8'),'new official archive');
+  }
   finally{holder.kill();}
  }finally{locker.kill();helper?.kill();await wait(300);fs.rmSync(f.root,{recursive:true,force:true});}
 });
@@ -266,17 +288,21 @@ test('#450 reports only the matching broker record without echoing arbitrary log
   assert.equal(fs.readFileSync(f.asar,'utf8'),'original archive');
 });
 
-test('#450 missing evidence stays unknown and late errors cannot replace an acknowledgement', t=>{
-  for(const phase of ['starting','ready','complete','failed','superseded']) {
+test('#450/#657 only the current, acknowledged worker can confirm a handoff', async t=>{
+  for(const phase of ['starting','ready','waiting_for_quit','complete','failed','superseded','expired','unreadable']) {
     const f=fixture();
     t.after(()=>fs.rmSync(f.root,{recursive:true,force:true}));
     const state=f.asar+'.purge-handoff.json';
     const child=new EventEmitter();
-    child.unref=()=>{};
-    const {handoff}=scheduleWindowsAsarHandoff({exe:'test.exe',asar:f.asar},{spawn:()=>child});
+    let released=false;
+    child.unref=()=>{released=true;};
+    const request=scheduleWindowsAsarHandoff({exe:'test.exe',asar:f.asar},{spawn:()=>child});
+    assert.equal(released,false,"a short-lived launcher still owns its job until acknowledgement");
+    const {handoff}=request;
+    const ack=confirmWindowsAsarHandoff({asar:f.asar},request);
     t.after(()=>fs.rmSync(path.join(os.tmpdir(),'dsh-purge-handoff-'+handoff.token+'.ps1'),{force:true}));
     if(phase!=='starting') fs.writeFileSync(state,JSON.stringify({
-      ...handoff,...(phase==='superseded'?{token:'other'}:{phase}),detail:'original record',
+      ...handoff,pid:process.pid,...(phase==='superseded'?{token:'other'}:{phase}),detail:'original record',
     }));
     const before=fs.readFileSync(state);
     fs.writeFileSync(state+'.broker.log','purge_broker token=aaaa stage=job_query win32=5 create=- pid=- child_exit=unknown\n');
@@ -288,6 +314,12 @@ test('#450 missing evidence stays unknown and late errors cannot replace an ackn
       assert.equal(result.error.broker_exit_code,1);
       assert.doesNotMatch(result.detail,/child_exit_code|late failure/);
     } else assert.deepEqual(fs.readFileSync(state),before,phase);
+    if(['ready','waiting_for_quit','complete'].includes(phase)) {
+      const confirmed=await ack;
+      assert.equal(confirmed.handoff.phase,phase);
+      assert.equal(confirmed.manualQuit,phase!=='complete');
+    } else await assert.rejects(ack,/换包/);
+    assert.equal(released,true,"never await the swap itself");
     assert.equal(fs.readFileSync(f.asar,'utf8'),'original archive');
   }
 });

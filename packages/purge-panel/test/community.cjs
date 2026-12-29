@@ -296,6 +296,107 @@ win.confirm = () => true;
     !writes.some((x) => /apply|restart|revert/.test(x.path)),
     "maintenance never applies host patches or restarts DSH",
   );
+  const tolerance = root.findByProps({ className: "dshpp-tolerance" });
+  const toleranceSwitch = (label) =>
+    root.findAllByProps({ role: "switch", "aria-label": label })[0];
+  assert.deepEqual(
+    tolerance
+      .findAllByProps({ role: "switch" })
+      .map((x) => x.props["aria-label"]),
+    ["Off 起步 + retry", "上下文管理", "自动兜底（本地）"],
+    "session tolerance cards are grouped in the intended order",
+  );
+  assert.equal(
+    root.findAllByProps({
+      role: "switch",
+      "aria-label": "Off 起步 + retry",
+    }).length,
+    1,
+    "the off-start switch replaces the legacy rescue control on the first row",
+  );
+  const allNodes = root.findAll(() => true);
+  const toleranceAt = allNodes.indexOf(tolerance);
+  const detailsAt = allNodes.indexOf(
+    allNodes.find((node) =>
+      String(node.props?.className || "")
+        .split(" ")
+        .includes("dshpp-patch-details"),
+    ),
+  );
+  assert(
+    toleranceAt >= 0 && detailsAt > toleranceAt,
+    "session tolerance cards render before patch statistics and diagnostics",
+  );
+  const renderedTolerance = JSON.stringify(tree.toJSON());
+  assert(
+    renderedTolerance.includes("旧版：拒答 Off 纯文本救援"),
+    "the legacy retry-only rescue stays available in detailed diagnostics",
+  );
+  for (const effect of ["新会话生效", "需「应用」+ 重启", "立即生效"])
+    assert(renderedTolerance.includes(effect), effect);
+  const boost = responses["/dsh-purge/boost"],
+    waitFor = (ms = 15) => new Promise((r) => setTimeout(r, ms)),
+    toggleTolerance = async (label) => {
+      await act(async () => {
+        toleranceSwitch(label).props.onClick();
+        await waitFor();
+      });
+    };
+  responses["/dsh-purge/boost"] = {
+    ...boost,
+    offStartRetry: true,
+    thinkingEffort: "off",
+    refusalRetry: true,
+    refusalRetryEffort: "",
+  };
+  await toggleTolerance("Off 起步 + retry");
+  assert.deepEqual(writes.at(-1), {
+    path: "/dsh-purge/boost",
+    body: { offStartRetry: true },
+  });
+  assert.equal(
+    toleranceSwitch("Off 起步 + retry").props["aria-checked"],
+    "true",
+  );
+  responses["/dsh-purge/boost"] = { ok: true, contextManagement: true };
+  await toggleTolerance("上下文管理");
+  assert.deepEqual(writes.at(-1), {
+    path: "/dsh-purge/boost",
+    body: { contextManagement: true },
+  });
+  assert.equal(
+    toleranceSwitch("Off 起步 + retry").props["aria-checked"],
+    "true",
+  );
+  responses["/dsh-purge/boost"] = {
+    ok: true,
+    offStartRetry: false,
+    thinkingEffort: "low",
+    refusalRetry: true,
+    refusalRetryEffort: "",
+  };
+  await toggleTolerance("Off 起步 + retry");
+  assert.deepEqual(writes.at(-1), {
+    path: "/dsh-purge/boost",
+    body: { offStartRetry: false },
+  });
+  assert.equal(
+    toleranceSwitch("Off 起步 + retry").props["aria-checked"],
+    "false",
+  );
+  assert(JSON.stringify(tree.toJSON()).includes("新会话默认档位为 low"));
+  assert.equal(toleranceSwitch("上下文管理").props["aria-checked"], "true");
+  responses["/dsh-purge/boost"] = {
+    ...boost,
+    contextManagement: false,
+  };
+  await toggleTolerance("上下文管理");
+  assert.deepEqual(writes.at(-1), {
+    path: "/dsh-purge/boost",
+    body: { contextManagement: false },
+  });
+  assert.equal(toleranceSwitch("上下文管理").props["aria-checked"], "false");
+  responses["/dsh-purge/boost"] = boost;
   // Simulate rejection of the first read after a host reload. Unknown
   // settings must not become a checked, disabled switch or a silent write.
   const cfg = "/dsh-purge/inject-config";
@@ -349,6 +450,38 @@ win.confirm = () => true;
     assert.deepEqual(writes.at(-1), { path: cfg, body: { enabled } });
   }
   assert.equal(writes.length, before + 2);
+  const allowlistLabel = "模型白名单（* 通配，留空不限）";
+  const allowlistBox = () =>
+    root
+      .findAllByType("label")
+      .find((x) => x.children.includes(allowlistLabel))
+      ?.findByType("textarea");
+  assert(allowlistBox(), "allowlist field is rendered");
+  assert.equal(allowlistBox().props.defaultValue, "");
+  responses[cfg] = {
+    ok: true,
+    config: {
+      enabled: true,
+      includeModels: ["deepseek-v4.1-flash*", "deepseek-v4-pro*"],
+    },
+  };
+  await act(async () => {
+    allowlistBox().props.onBlur({
+      target: { value: "deepseek-v4.1-flash*, deepseek-v4-pro*" },
+    });
+    await new Promise((r) => setTimeout(r, 15));
+  });
+  assert.deepEqual(writes.at(-1), {
+    path: cfg,
+    body: {
+      includeModels: ["deepseek-v4.1-flash*", "deepseek-v4-pro*"],
+    },
+  });
+  assert.equal(
+    allowlistBox().props.defaultValue,
+    "deepseek-v4.1-flash*, deepseek-v4-pro*",
+    "saved allowlist is shown again after the round trip",
+  );
   await click("状态");
   assert.doesNotMatch(JSON.stringify(tree.toJSON()), /状态读取失败/);
   const visible = () => JSON.stringify(tree.toJSON());

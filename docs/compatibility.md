@@ -9,13 +9,17 @@
 
 | 项 | 值 |
 | --- | --- |
-| 插件版本 | `dsh-purge-community` 1.8.15 |
-| 声明范围 | `dsh.compatibility.dsh = ">=0.2.1-rc.1 <0.4.0-0"` |
+| 插件版本 | 以 [package.json](../package.json) 为准，已发布的安装包见[发行记录](https://github.com/kingcharleslzy-ai/dsh-purge/releases) |
+| 声明范围 | `dsh.compatibility.dsh = ">=0.2.1-rc.1 <0.4.0-0 \|\| 0.4.0-alpha.1 \|\| 0.4.0-rc.1 \|\| 0.4.0-rc.2"` |
 | profile | `desktop`、`web` |
 | 逐发行状态字段 | `dsh.compatibility.dshReleases` |
 
 | 宿主发行 | 状态 | 依据 / 备注 |
 | --- | --- | --- |
+| 0.4.0-rc.2 | `compatible` | 本分支（`ShimaRin-x/dsh-purge`）核对官方 stable **Windows x64** 安装包（Authenticode 签名、3 个原生侧车 SHA-256、篡改拒绝、运行时树校验、隔离应用/重复应用/还原）；macOS/Linux 未复测。 |
+| 0.4.0-rc.1 | `compatible` | [#633](https://github.com/kingcharleslzy-ai/dsh-purge/issues/633) 的适配未包含在 1.9.1。官方 stable 和 develop 的 macOS arm64、Windows x64 文件副本均验证签名、篡改拒绝、重复应用及 67 个文件原样还原。Web 已验收设置重载和预设隔离。Windows x64 在 [#634](https://github.com/kingcharleslzy-ai/dsh-purge/pull/634) 用隔离宿主验证空闲及会话内启停。社区用户使用 1.9.4 在 [macOS arm64](https://github.com/kingcharleslzy-ai/dsh-purge/issues/633#issuecomment-8142210051) 和 [Windows x64 stable](https://github.com/kingcharleslzy-ai/dsh-purge/pull/661) 的真实桌面配置上完成应用、完全退出及重开，均从解包目录加载并显示 61/61。Windows 用户从已安装的 1.9.4 调用应用流程，旧面板进程仍为 1.7.33，重开后核实加载。未做真实模型对照或探针测试。 |
+| 0.4.0-alpha.1 | `compatible` | 1.8.24 起支持。官方 develop 渠道 macOS arm64 和 Windows x64 隔离副本验证签名原生文件、替换拒绝、52 项应用、重复应用无改写及 65 个文件还原。Web 验证设置重载及预设隔离。[验收范围 #596](https://github.com/kingcharleslzy-ai/dsh-purge/pull/596) |
+| 0.3.0-rc.5 | `compatible` | 1.8.23 起支持。官方 stable macOS arm64 和 Windows x64 在隔离副本中核对 3 个签名原生文件、替换拒绝、52 项应用、重复应用无改写及 65 个文件还原。另验收 Web 设置双向保存与重载。[验收范围 #589](https://github.com/kingcharleslzy-ai/dsh-purge/pull/589) |
 | 0.3.0-rc.4 | `compatible` | 1.8.13 起支持。macOS arm64 官方 stable/develop 签名包：按归档头、相对路径与签名后完整 SHA-256 核对 3 个原生模块，验证替换拒绝、解包、补丁应用、重复应用与还原（66 个文件）；Windows stable/develop 核对托管记录的签名、运行时提取/篡改拒绝与还原。npm rc.4 Web 回放 56/56，重复应用零改写，64 个文件原样还原。不推定后续版本兼容。 |
 | 0.3.0-rc.3 | `compatible` | 1.8.10 起支持。官方 macOS arm64 与 Windows x64 的 stable/develop 双渠道签名包：按归档头、相对路径和签名后完整 SHA-256 核对 3 个原生模块；隔离目录验证解包、文件替换拒绝、补丁应用、重复应用与还原（macOS 66 个文件）。实际 npm rc.3 的 Web 面板验证关闭/再开启/刷新与设置保留；Windows 两份签名安装包验证运行时提取、篡改拒绝与还原。不推定后续版本兼容。 |
 | 0.3.0-rc.2 | `compatible` | 1.7.34 起包含。官方 macOS arm64、Windows x64 签名包验证解包、补丁应用、重复应用和还原，Windows 另验备用 pnpm。官方 npm Web 验证补丁、面板开关、重载和首次授权读取。 |
@@ -27,8 +31,8 @@
 | 0.2.1-rc.5 | `compatible` | 作者声明，依据与局限见 [DSH Store 说明](DSH-STORE.md) |
 | 0.2.1-rc.3 / rc.2 / rc.1 | `compatible` | 同批次验证 |
 | 0.2.1-rc.4 | `unknown` | manifest 未声明 |
-| 其它 0.2.x、未单独列出的 0.3.x（如 rc.5 / 正式版） | 允许应用，但 `selfcheck` 标"未验证" | rc.5 / 正式版在发布前仅做基于 rc.4 内容的模拟回放与损坏/混装拒绝测试，未验证真实未来版本；先看 `diagnose`，别把"能写盘"当"已适配" |
-| >=0.4.0-0 / <0.2.1-rc.1 | 不在声明范围 | 不要用 README 的范围或相邻版本推断补一条 |
+| 其它 0.2.x、未单独列出的 0.3.x（如 0.3.0 正式版） | 允许应用，但 `selfcheck` 标"未验证" | 未收录的桌面归档须通过签名与文件核对，不能据此推定完整兼容；先看 `diagnose`，别把"能写盘"当"已适配" |
+| >=0.4.0-0（0.4.0-alpha.1、0.4.0-rc.1、0.4.0-rc.2 除外） / <0.2.1-rc.1 | 不在声明范围 | 相邻版本即使通过结构探测，也不自动标记为已验证 |
 
 ### 0.3.0-rc.1 与 rc.2 升级边界
 
@@ -97,10 +101,32 @@
 | DSH 桌面版（Electron，密封 `app.asar`） | 写盘 + 启动等待助手，用户**完整退出**后换包 | 不自动退出/重启；`asar_handoff.phase` 是唯一证据；`desktop` profile 由 Electron 应用初始化，普通 `--profile desktop --dump-config` 报 managed exclusively 属预期，不能据此判断程序坏了，也不能手造"已接受协议/已登录"记录 |
 | 桌面版（已解包） | 直接写源码目录 | 仍需退出重开才加载；`app/runtime` 链接可能需修复 |
 | Web / 独立 CLI | 直接写源码目录，子路径请求按实际插件脚本路径定位挂载点 | 根路径与桌面入口继续兼容；不为修 404 扩大 Cookie 域或合并端口 |
+| [dsh-go](#dsh-go)（Android） | 本机引擎用内置 DSH，SSH 连接使用所选远端 DSH Web | 在目标实例安装和重启。按实际内核与组件判定适用项，不套用桌面换包或补丁总数。 |
 
 - 跨 surface：Web GUI 触发「应用」时同样要等桌面退出后换包（`sealedDesktopHandoffAnySurface()` + `runningDesktopPid()`）；桌面没运行则返回 `needsDesktopApply`，不假装成功。决策由 `planApplyRestartAction()` 覆盖（sealed / cross-surface / manual / plain）。
 - **premium 发行版**：本仓库没有独立适配记录，`dshReleases` 里也没有对应条目，按 `unknown` 处理；不得据 README 或桌面版结论推断 premium 可用。
 - 第三方宿主/桌面：未验证的问题单独保持待确认，不能因为"同为 Electron"就套用官方宿主结论（#63 的第三方宿主兼容性尚未确认）。
+
+<a id="dsh-go"></a>
+
+### dsh-go 支持范围与回归
+
+Purge Community 正式维护 dsh-go 的 DSH 面板接入。[安装、更新与重启](../README.md#dsh-go)按当前连接分别操作。App 版本用于识别客户端，`dsh.compatibility` 仍按 DSH 内核判定。不同的 profile 各自保存配置。若两个 profile 共用同一套宿主文件，写盘和还原会影响该安装，不能按 profile 分开。
+
+本轮在两套独立的 Android 15 ARM64 模拟器安装 [dsh-go 2.3.3 发行 APK](https://github.com/ccch1mneyyy/dsh-Go/releases/tag/v2.3.3)，按发行清单核对摘要。测试使用临时数据和独立的远端服务。
+
+| 场景 | 验证结果 |
+| --- | --- |
+| 手机本机 DSH 0.3.0-rc.2 | 从本地导入插件，首次确认后打开面板。该布局从 7/56 写入到 56/56，重启本机引擎后核对加载。保存白名单后还原 46 个宿主文件，完全停用和重新启用后保留选择。 |
+| 更新与回滚 | 正式版 1.8.27 在插件内检测、安装 1.8.28。另用候选包备份，回滚至 1.8.27，再恢复候选包。每次更换版本后重启引擎，往返后核对两项白名单、工作区策略和自定义规则正文。 |
+| SSH 连接 DSH Web 0.3.0-rc.5 | 从 dsh-go 进入远端 Web 面板，读取版本、状态、会话和预设。切回手机后核对本机版本及白名单。[另一次隔离连接](https://github.com/kingcharleslzy-ai/dsh-purge/issues/621)验证了远端白名单保存和切回本机。远端宿主补丁写入未验收。 |
+| APK 内核文件 | 在隔离的 macOS 目录解出随包内核，应用再还原，20,467 个原始文件逐个核对摘要。此项验证文件恢复，Android 交互另测。 |
+
+dsh-go 2.3.3 [拒绝重复导入同名本地包](https://github.com/ccch1mneyyy/dsh-Go/blob/v2.3.3/app/lib/state/plugins/plugin_install_queue.dart#L317-L336)。更新和回滚期间可能暂时回到会话首页，等操作结束后重启目标引擎再核对加载版本。实体手机、手机市场安装、其他引擎和模型实际回复尚未验证。
+
+**后续维护**　保留 `npm test` 内的 [dsh-go 宿主回归](../test/dsh-go-host-anchors.test.mjs) 和 [面板双入口回归](../packages/purge-panel/test/settings-entries-browser.mjs)。Linux 检查窄屏 Web 的首次确认、预设保存和重启提示。涉及宿主布局、面板加载、安装或更新的更改，还需在隔离的发行 APK 上复核受影响的本机与 SSH 流程，记录 App 及两端内核版本。浏览器模拟不代替 APK 验收。
+
+**OpenHarmony / dsh-ohos**　[#638 的作者](https://github.com/kingcharleslzy-ai/dsh-purge/pull/638)在 MatePad Mini（OpenHarmony 7.0.0、dsh-ohos 0.2.10、DSH 0.4.0-rc.1）验证了原提案。合入版在沙箱拒绝硬链接时独占创建备份，校验完成前禁止用它还原，并保留新旧维护锁。仅在核实 [dsh-ohos 托管的工作线程](https://github.com/dengxiangtian114-cloud/dsh-ohos/blob/v0.2.10/entry/src/main/resources/resfile/node/bootstrap.js#L927-L945) 且会话空闲时自动重启。合入版仍需设备复核，不能据此推断其他鸿蒙客户端的兼容性。
 
 <a id="c-unknown"></a>
 

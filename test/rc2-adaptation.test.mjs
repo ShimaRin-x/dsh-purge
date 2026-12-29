@@ -3,48 +3,16 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createHash } from "node:crypto";
-import { targetFiles, patchStatusDetail, ALL_PATCHES } from "../lib/core.js";
-import { verifyStagedAsar } from "../lib/extract-asar.js";
 import { ensureSystemCA } from "../lib/system-ca.js";
 import { repairRuntimeForCli } from "../lib/desktop-runtime.mjs";
 import { desktopPnpmFiles } from "../lib/desktop-pnpm.js";
 import { QUALIFIED_HOST_VERSIONS, REPOSITORY, compatibility } from "../lib/community.js";
 import { SOURCE_REPO } from "../lib/update-net.js";
-
-function makeAsar(root, filesObj) {
-  const payloadParts = [];
-  let offset = 0;
-  function buildTree(obj) {
-    const out = {};
-    for (const [name, val] of Object.entries(obj)) {
-      if (val && typeof val === "object" && val.files) {
-        out[name] = { files: buildTree(val.files) };
-      } else if (val && typeof val === "object" && val.unpacked) {
-        out[name] = { ...val };
-      } else {
-        const buf = Buffer.isBuffer(val) ? val : Buffer.from(String(val));
-        out[name] = { size: buf.length, offset: String(offset) };
-        payloadParts.push(buf);
-        offset += buf.length;
-      }
-    }
-    return out;
-  }
-  const headerJson = Buffer.from(JSON.stringify({ files: buildTree(filesObj) }), "utf8");
-  const alignedJsonSize = Math.ceil(headerJson.length / 4) * 4;
-  const headerBuf = Buffer.alloc(16 + alignedJsonSize);
-  headerBuf.writeUInt32LE(4, 0);
-  headerBuf.writeUInt32LE(8 + alignedJsonSize, 4);
-  headerBuf.writeUInt32LE(4 + alignedJsonSize, 8);
-  headerBuf.writeUInt32LE(headerJson.length, 12);
-  headerJson.copy(headerBuf, 16);
-  const asarPath = path.join(root, "app.asar");
-  fs.writeFileSync(asarPath, Buffer.concat([headerBuf, ...payloadParts]));
-  return asarPath;
-}
+import { signedSidecars } from "../lib/signed-sidecars.mjs";
+import { windowsRuntimes } from "../lib/windows-runtime-releases.mjs";
 
 test("sessionOwner routes 0.3.0-rc.1/rc.2/rc.3 builds to split sibling modules and flags mismatched siblings", async (t) => {
+  const { targetFiles, patchStatusDetail, ALL_PATCHES } = await import("../lib/core.js");
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "purge-rc2-owner-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
@@ -87,50 +55,6 @@ test("sessionOwner routes 0.3.0-rc.1/rc.2/rc.3 builds to split sibling modules a
   const patch55 = ALL_PATCHES.find(p => p.id === 55);
   const detail = await patchStatusDetail(missingAiBase, [patch55], { dshHome: root, surface: "desktop" });
   assert.equal(detail.status[55], "unmatched");
-});
-
-test("verifyStagedAsar unpacked-source fallback accepts byte-matched external source and rejects tampering, missing, or symlinked sources", (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "purge-rc2-asar-fallback-"));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-
-  const staleContent = Buffer.from("OLD_UNSIGNED");
-  const signedContent = Buffer.from("OLD_UNSIGNED_WITH_AUTHENTICODE_SIG");
-  const asar = makeAsar(root, {
-    "main.js": "console.log(1);",
-    "native.node": {
-      size: staleContent.length,
-      unpacked: true,
-      integrity: { algorithm: "SHA256", hash: createHash("sha256").update(staleContent).digest("hex") },
-    },
-  });
-  const stage = path.join(root, "stage");
-  fs.mkdirSync(stage, { recursive: true });
-  fs.writeFileSync(path.join(stage, "main.js"), "console.log(1);");
-  fs.writeFileSync(path.join(stage, "native.node"), signedContent);
-
-  // 1. Missing .unpacked -> rejected with unexpected entry size error.
-  assert.throws(() => verifyStagedAsar(asar, stage), /解包不完整，取消换包：app\.asar\.unpacked\/native\.node — unexpected entry size，预期/);
-
-  // 2. Present regular .unpacked matching byte-for-byte -> passes despite stale ASAR header.
-  const unpacked = asar + ".unpacked";
-  fs.mkdirSync(unpacked, { recursive: true });
-  fs.writeFileSync(path.join(unpacked, "native.node"), signedContent);
-  verifyStagedAsar(asar, stage);
-
-  // 3. Tampered staged file (same length as .unpacked, different from ASAR header size) -> rejected.
-  const tampered = Buffer.from(signedContent);
-  tampered[0] ^= 1;
-  fs.writeFileSync(path.join(stage, "native.node"), tampered);
-  assert.throws(() => verifyStagedAsar(asar, stage), /解包不完整，取消换包：app\.asar\.unpacked\/native\.node — unexpected entry size，预期/);
-  fs.writeFileSync(path.join(stage, "native.node"), signedContent);
-
-  // 4. Symlinked / junctioned .unpacked source -> rejected.
-  const outside = path.join(root, "outside");
-  fs.mkdirSync(outside, { recursive: true });
-  fs.writeFileSync(path.join(outside, "native.node"), signedContent);
-  fs.rmSync(unpacked, { recursive: true, force: true });
-  fs.symlinkSync(outside, unpacked, process.platform === "win32" ? "junction" : "dir");
-  assert.throws(() => verifyStagedAsar(asar, stage), /解包不完整，取消换包：app\.asar\.unpacked\/native\.node — unexpected entry size，预期/);
 });
 
 test("ensureSystemCA is idempotent and returns a well-formed result", () => {
@@ -206,19 +130,27 @@ test("repairRuntimeForCli and desktopPnpmFiles handle Windows runtime junctions,
   assert.equal(fs.lstatSync(runtimeLink).isSymbolicLink(), true);
 });
 
-test("independent fork metadata targets ShimaRin-x/dsh-purge and qualifies 0.3.0-rc.2, rc.3, and rc.4", (t) => {
+test("independent fork metadata targets ShimaRin-x/dsh-purge and qualifies 0.3.0-rc.x and 0.4.0-rc.x", (t) => {
   assert.equal(REPOSITORY, "ShimaRin-x/dsh-purge");
   assert.equal(SOURCE_REPO, "ShimaRin-x/dsh-purge");
   assert.ok(QUALIFIED_HOST_VERSIONS.includes("0.3.0-rc.1"));
 
   const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.dsh.compatibility.dshReleases["0.3.0-rc.2"], "compatible");
-  assert.equal(pkg.dsh.compatibility.dshReleases["0.3.0-rc.3"], "compatible");
-  assert.equal(pkg.dsh.compatibility.dshReleases["0.3.0-rc.4"], "compatible");
+  for (const v of ["0.3.0-rc.2", "0.3.0-rc.3", "0.3.0-rc.4", "0.4.0-rc.1", "0.4.0-rc.2"]) {
+    assert.equal(pkg.dsh.compatibility.dshReleases[v], "compatible", v);
+  }
+  assert.equal(
+    signedSidecars.get("4a5cb8f0e77b1783b567a69495cb7d4df5fb994fb69db7fdc2aaffd39d2e2d7f")?.size,
+    3,
+  );
+  assert.equal(
+    windowsRuntimes.get("0.4.0-rc.2")?.tree,
+    "fbaa15926b3b1ed83a4e26336017d8d11e62557dc3631bd65728733ebd70457b",
+  );
 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "purge-rc4-compat-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  for (const version of ["0.3.0-rc.2", "0.3.0-rc.3", "0.3.0-rc.4"]) {
+  for (const version of ["0.3.0-rc.2", "0.3.0-rc.3", "0.3.0-rc.4", "0.4.0-rc.1", "0.4.0-rc.2"]) {
     const aiBase = path.join(root, version, "node_modules", "@deepseek-ai");
     for (const pkgName of ["dsh-agent-instructions", "dsh-agent-loop", "dsh-system-prompt", "dsh"]) {
       const dir = path.join(aiBase, pkgName);

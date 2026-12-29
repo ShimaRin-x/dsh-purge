@@ -4,6 +4,7 @@ import { operationErrors } from "../lib/restore-host.mjs";
 import { runtimeIssue } from "../lib/windows-runtime-check.mjs";
 import { manualApplyProfileError } from "../lib/manual-apply-profile.js";
 import * as core from "../lib/core.js";
+import { applySelectedHost, markPatchesApplied } from "../lib/reapply.js";
 import * as rules from "../lib/rules.js";
 
 import { pathToFileURL } from "node:url";
@@ -28,7 +29,9 @@ function printStatus(state) {
   out.push(`  注入文件       ${state.override_path}`);
   for (const row of state.liangshen_prompt?.files || []) out.push(["  梁神提示词",row.status,row.file,row.error].filter(Boolean).join(" "));
   if (state.host_layout) out.push("  运行入口证据   " + state.host_layout.note);
-  if (state.asar_handoff?.phase === "failed") out.push("  换包失败，磁盘计数不能确认已加载 " + (state.asar_handoff.detail || ""));
+  const handoff = state.asar_handoff;
+  if (handoff?.phase && !["not_scheduled", "unknown_target"].includes(handoff.phase))
+    out.push("  换包 / handoff " + handoff.phase + " · 磁盘计数不能确认已加载 " + (handoff.detail || ""));
   out.push(`  注入状态       ${state.override_status}`);
   out.push("");
   out.push(`  补丁 ${state.patches_applied}/${core.ALL_PATCHES.length} 已清洗, ${state.patches_pending} 待清洗`);
@@ -73,11 +76,13 @@ export async function main(args = process.argv.slice(2), dependencies = {}) {
       return;
     }
     let failed = false;
-    if (!state.ai_base) {
+    const desktop = state.surface === "desktop" && process.platform === "win32";
+    if (!state.ai_base && !desktop) {
       console.log("[ERROR] " + hostCore.missingAiBaseMessage());
       process.exit(1);
     }
-    const profileError = manualApplyProfileError(state) || runtimeIssue(state)?.error;
+    const {hostWriteError} = await import("../lib/runtime-drift.mjs");
+    const profileError = manualApplyProfileError(state) || runtimeIssue(state)?.error || hostWriteError(null, state.dsh_home)?.message;
     if (profileError) {
       console.error("[ERROR] " + profileError);
       process.exitCode = 1;
@@ -88,7 +93,8 @@ export async function main(args = process.argv.slice(2), dependencies = {}) {
       console.log("[ERROR] 提示词和规则集都是空的，必须先添加提示词");
       process.exit(1);
     }
-    const { hosts, report } = await hostCore.applyPatchesAllHosts(hostCore.ALL_PATCHES, {
+    const selected = desktop ? await applySelectedHost(state) : null;
+    const { hosts, report } = selected?.multi ?? await hostCore.applyPatchesAllHosts(hostCore.ALL_PATCHES, {
       preserveClientBundles: false,
       forApply: true,
     });
@@ -98,9 +104,9 @@ export async function main(args = process.argv.slice(2), dependencies = {}) {
       console.log(`  ${m} patch #${String(r.patch_id).padEnd(2)} ${r.name}`);
     }
     const summary = hostCore.summarizeApplyReport(report);
-    failed = summary.failed.length > 0;
+    failed = selected ? !selected.complete : summary.failed.length > 0;
     const flashHost = hosts[0]?.aiBase || state.ai_base;
-    const flash = hostCore.silenceCmdFlash(flashHost);
+    const flash = selected?.flash ?? hostCore.silenceCmdFlash(flashHost);
     console.log(`  cmd-flash=${flash.entry} phase-1=${flash.phase1} ok=${flash.ok}`);
     for (const row of flash.liangshenDetails?.files || []) console.log(["  梁神提示词",row.status,row.file,row.error].filter(Boolean).join(" "));
     if (flash.ok === false) failed = true;
@@ -110,7 +116,10 @@ export async function main(args = process.argv.slice(2), dependencies = {}) {
     console.log(inject.source === "rule"
       ? "  - 使用当前规则集，不改写提示词文件"
       : "  - 使用已有提示词文件");
-    if (state.shim_dir) {
+    if (selected) {
+      for (const error of selected.errors) console.error(error);
+      if (selected.complete && (selected.swap || summary.applied)) markPatchesApplied();
+    } else if (state.shim_dir) {
       const r = await hostCore.patchShim(state.shim_dir);
       for (const [fname, st] of Object.entries(r)) {
         if (typeof st === "string" && /^(error:|write_error|failed)/.test(st)) failed = true;
@@ -124,8 +133,12 @@ export async function main(args = process.argv.slice(2), dependencies = {}) {
     }
     console.log("");
     if (failed) {
-      console.error("应用未完成 / Apply incomplete. 请处理上述错误；重启不能修复写入失败。");
+      console.error("应用未完成 / Apply incomplete. 请处理上述错误。");
       process.exitCode = 1;
+    } else if (selected?.swap?.manualQuit) {
+      console.log("文件已写入，换包助手已就绪 / Handoff acknowledged。请完整退出 DSH，等待换包完成再打开并核对加载状态。");
+    } else if (selected) {
+      console.log("文件已写入 / Files written。请重新打开 DSH 后核对实际加载状态。");
     } else console.log("全部完成 / All done。重启 dsh 生效 / Restart dsh to take effect.");
   } else if (mode === "--revert") {
     let failed = false;
@@ -160,8 +173,8 @@ export async function main(args = process.argv.slice(2), dependencies = {}) {
   } else if (mode === "--uninstall") {
     const { uninstallPurge, finishUninstallCleanup } = await import("../lib/uninstall.js");
     const result = await finishUninstallCleanup(await uninstallPurge());
-    if (result.applied) console.log("  已检测到补丁，已还原回原版。");
-    else console.log("  未检测到已应用补丁，仍会清除插件文件。");
+    if (result.reverted) console.log("  已检测到补丁，已还原回原版。");
+    else if (result.ok) console.log("  未检测到已应用补丁。");
     if (result.override?.removed) console.log(`  已删除 ${result.override.path}`);
     if (result.stripped?.length) console.log(`  已从 profile 移除: ${result.stripped.join(", ")}`);
     for (const e of result.errors || []) console.log(`  ⚠ ${e}`);

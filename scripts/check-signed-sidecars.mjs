@@ -10,6 +10,15 @@ import {extractAsar, overlayAsarUnpacked, verifyStagedAsar} from '../lib/extract
 
 const [, , root, version] = process.argv;
 const [offset, length, asarDigest, count] = {
+  '0.4.0-rc.2-win-x64': [889370, 312092345, 'd2be2659c803b0e228b45b58b3cfd4db1bf015e3885ac298a288ec99a401f5d4', 3],
+  '0.4.0-rc.1-mac-arm64': [0, 0, '3df38dc9b5eb5fd27ea56d1ba717ead25df3bddac53868b2055bdf530fb4c0d9', 3],
+  '0.4.0-rc.1-mac-arm64-develop': [0, 0, 'a2afac6fe8546408a8b29c2f162436b376dae39ca322552cde4525f9b7bd7b0b', 3],
+  '0.4.0-rc.1-win-x64': [889412, 312089931, 'b641e38981f3dd26b1bc872d364df14f9958c06f31cde0dd9c8165cdb5108b29', 3],
+  '0.4.0-rc.1-win-x64-develop': [889418, 312089369, '70b1a19993b7e88595710c83748ce4d870ef8fb4e3b0158fde3a39110796fd9a', 3],
+  '0.4.0-alpha.1-mac-arm64': [0, 0, '255b25a0f44f73a795c5686c7a6e333e6153b721f8cf4d61545817e8d69cf836', 3],
+  '0.4.0-alpha.1-win-x64': [889421, 311800665, 'a04e4340e28146a6c893922849457fd9122cc4ca430cdff356de010cfadc2f0b', 3],
+  '0.3.0-rc.5-mac-arm64': [0, 0, 'd3f3f7c4c953d81be1fe860cae81a8092a3d44536a5d8c99e0616def30036cf9', 3],
+  '0.3.0-rc.5-win-x64': [889418, 311538341, 'dcba596dba0a2658307a1565ff0bce2b01303d826e6b8fe52d977cff6eda4e96', 3],
   '0.3.0-rc.4-mac-arm64-develop': [0, 0, '900c93ce799dc8eeb82289caef6c92e4c11b397a51d77c024dd21f6f0adb1314', 3],
   '0.3.0-rc.4-win-x64': [889411, 311555659, '715c9f5238f0a22f374506f3c529efb6f5085119703e8a7acc47e1982f58f80e', 3],
   '0.3.0-rc.4-win-x64-develop': [889408, 311556002, '027428d8f64dee22170ab782af96322358345a7fec0e1b81430fc730b3bf9e02', 3],
@@ -22,14 +31,15 @@ const [offset, length, asarDigest, count] = {
   '0.3.0-rc.1-win-x64': [889407, 310260044, 'a9d03513bcd6028132cb9e8061715a0ffb42267d027aff42a4a87f4d1b38ced1', 3],
   '0.3.0-rc.2-mac-arm64': [0, 0, '680295f6d60ac5a85f253ade83ba17d1b6620a803eca2a96dd7f69c495c81c54', 3],
   '0.3.0-rc.1-mac-arm64': [0, 0, 'a026d0973f8b6c10791ea3172414e97edfaeae12809012ef0a9cf0df7849c2ff', 3],
+  'v0.16.0': [682792, 355480789, '84767582908829ab648c3df25cb9e64835b4526aaaa1298a40e9a2b4f3c3ca32', 31],
   'v0.14.1': [676815, 328789850, '54e7201a95263cbe605b729eabdf798d4ac4a50516615b28310c78c459ca84f3', 22],
   'v0.12.1': [675726, 284095307, '1d0e3bfef696b1992ee066fa981eabac7d9b25345f9c2bd7bb0604bdc58b7fde', 20],
 }[version];
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
-const official030 = version.startsWith('0.3.0-rc.');
+const official030 = /^0\.[34]\./.test(version);
 const build = version.replace(/-develop$/, '');
 const windows030 = official030 && build.endsWith('-win-x64');
-const verifyRuntime = build === '0.3.0-rc.3-win-x64' || build === '0.3.0-rc.4-win-x64';
+const verifyRuntime = windows030 && !/^0\.3\.0-rc\.[12]-/.test(build);
 const resolve7z = () => {
   if (process.platform !== 'win32') return '7z';
   try {
@@ -110,5 +120,5 @@ if (windows030) {
 
 if (official030) {
   const {checkDesktopStage} = await import('./check-desktop-030.mjs');
-  await checkDesktopStage(stage);
+  await checkDesktopStage(stage, build.replace(/-(?:mac-arm64|win-x64)$/, ''));
 }

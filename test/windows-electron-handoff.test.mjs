@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
-import { WINDOWS_ASAR_HANDOFF_PS1, readWindowsAsarHandoff } from '../lib/windows-asar-handoff.js';
+import { sourceHandoffScript, readWindowsAsarHandoff } from '../lib/windows-asar-handoff.js';
 
 // 夹具用 import.meta.url 定位：Windows 上 cwd 可能被外层脚本改掉，
 // 用 cwd 拼接时（path.resolve 相对写法）会指向不存在的路径。
@@ -25,17 +25,12 @@ test('real Windows Electron: helper executes and survives its launcher exiting',
   const holder = spawn(exe, ['-e', 'setInterval(()=>{},1000)'], { stdio: 'ignore' });
   const launcher = path.join(root, 'launcher.mjs');
   fs.writeFileSync(launcher, `
-    import {setTimeout as wait} from 'node:timers/promises';
-    import {scheduleWindowsAsarHandoff,readWindowsAsarHandoff} from ${JSON.stringify(new URL('../lib/windows-asar-handoff.js', import.meta.url).href)};
+    import {scheduleWindowsAsarHandoff} from ${JSON.stringify(new URL('../lib/windows-asar-handoff.js', import.meta.url).href)};
     if(!process.versions.electron) throw Error('actual Electron required');
     const asar=${JSON.stringify(asar)};
-    scheduleWindowsAsarHandoff({exe:${JSON.stringify(exe)},asar});
-    for(let i=0;i<100;i++){
-      await wait(100);
-      const s=readWindowsAsarHandoff(asar);
-      if(s?.phase==='waiting_for_quit') { console.log(JSON.stringify({electron:process.versions.electron,phase:s.phase})); break; }
-      if(s?.phase==='failed'||i===99) throw Error(JSON.stringify(s));
-    }
+    const launch=scheduleWindowsAsarHandoff({exe:${JSON.stringify(exe)},asar});
+    // The caller returns immediately. No polling or sleeps in this process.
+    console.log(JSON.stringify({electron:process.versions.electron,phase:launch.handoff.phase}));
   `);
   let helperPid;
   try {
@@ -43,7 +38,8 @@ test('real Windows Electron: helper executes and survives its launcher exiting',
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', DSH_HOME: path.join(root, 'home') },
       encoding: 'utf8', timeout: 15000,
     });
-    assert.equal(JSON.parse(out.trim()).phase, 'waiting_for_quit');
+    assert.equal(JSON.parse(out.trim()).phase, 'starting');
+    assert.equal(readWindowsAsarHandoff(asar)?.phase, 'waiting_for_quit');
     helperPid = readWindowsAsarHandoff(asar).pid;
     await wait(1000);
     assert.doesNotThrow(() => process.kill(helperPid, 0), 'helper must outlive its Electron launcher');
@@ -69,7 +65,7 @@ test('Windows native sharing violation retries, permanent collision fails withou
   const helper = path.join(root,'helper.ps1');
   let fixtureRoot;
   try {
-    fs.writeFileSync(helper,WINDOWS_ASAR_HANDOFF_PS1,'utf8');
+    fs.writeFileSync(helper,sourceHandoffScript(),'utf8');
     const output=execFileSync('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',
       FIXTURE_ERRORS,'-Helper',helper],{encoding:'utf8',timeout:75000});
     const result=JSON.parse(output.replace(/^\uFEFF/,'')); fixtureRoot=result.root;
@@ -119,6 +115,7 @@ for (const [scenario, script, exitCode] of [
   fs.writeFileSync(asar, 'original');
   const statePath = asar + '.purge-handoff.json';
   scheduleWindowsAsarHandoff({exe:process.execPath, asar}, {
+    selectWorker:()=>null, // Inject faults in the source launcher only.
     spawn(command, args, options) {
       const {token} = JSON.parse(fs.readFileSync(statePath, 'utf8'));
       const helper = path.join(os.tmpdir(), 'dsh-purge-handoff-' + token + '.ps1');
@@ -154,7 +151,7 @@ test('concurrent state readers see complete JSON through archive lock retries an
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'purge-state-json-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const helper = path.join(root, 'helper.ps1');
-  fs.writeFileSync(helper, WINDOWS_ASAR_HANDOFF_PS1, 'utf8');
+  fs.writeFileSync(helper, sourceHandoffScript(), 'utf8');
   const fixture = fileURLToPath(new URL('./fixtures/windows-handoff-state-reader.ps1', import.meta.url));
   for (let round = 1; round <= 3; round++) {
     const stdout = execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', fixture, '-Helper', helper],
@@ -199,6 +196,7 @@ test('#450 a real failed job query retains its native code and never reports a h
   const asar=path.join(root,'app.asar');
   fs.writeFileSync(asar,'original');
   const {handoff}=scheduleWindowsAsarHandoff({exe:process.execPath,asar},{
+    selectWorker:()=>null, // Inject faults in the source launcher only.
     spawn(command,args,options) {
       // Inject an invalid process handle before the launch decision.
       const script=Buffer.from(args.at(-1),'base64').toString('utf16le');

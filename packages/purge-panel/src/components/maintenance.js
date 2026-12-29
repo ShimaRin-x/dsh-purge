@@ -5,8 +5,8 @@ import {
   useCallback,
   useRef,
 } from "../shared/react.js";
-import { apiJson } from "../api/client.js";
-import { useT } from "../shared/locale.js";
+import { apiJson, hostText } from "../api/client.js";
+import { useT, translate as t } from "../shared/locale.js";
 import { Btn, HelpTip } from "./primitives.js";
 /**
  * 词条未注册时 t() 会原样返回 key；这里兜一层中文，
@@ -25,20 +25,50 @@ function useText() {
  */
 export function StatusExtras({ status = null, onStatus = () => {} }) {
   const [check, setCheck] = useState(null);
+  const checkRequest = useRef(0);
+  const readCheck = async () => {
+    const id = ++checkRequest.current;
+    try {
+      const result = await apiJson("/dsh-purge/selfcheck");
+      // selfCheck.ok is the aggregate verdict. A complete pending, broken or
+      // uncertain report legitimately returns false on an HTTP 200 response.
+      if (
+        !Array.isArray(result?.layers) ||
+        !result.layers.length ||
+        result.layers.some(
+          (layer) =>
+            typeof layer?.title !== "string" ||
+            typeof layer.ok !== "boolean" ||
+            (layer.pending != null && !Array.isArray(layer.pending)),
+        )
+      )
+        throw Error(result?.error || t("overview.checkFailed"));
+      if (id === checkRequest.current) setCheck(result);
+    } catch (error) {
+      if (id === checkRequest.current) setCheck({ readError: error.message });
+    }
+  };
   const [boost, setBoost] = useState(null);
+  const [rescue, setRescue] = useState(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
-  const load = () =>
-    Promise.all([
-      apiJson("/dsh-purge/selfcheck")
-        .then(setCheck)
-        .catch(() => setCheck(null)),
-      apiJson("/dsh-purge/boost")
-        .then((r) => setBoost(!!r.enabled))
-        .catch(() => setBoost(null)),
-    ]);
+  const patchStates = JSON.stringify(status?.patch_status);
   useEffect(() => {
-    load();
+    readCheck();
+    return () => {
+      checkRequest.current++;
+    };
+  }, [patchStates]);
+  useEffect(() => {
+    apiJson("/dsh-purge/boost")
+      .then((r) => {
+        setBoost(!!r.enabled);
+        setRescue(r.refusalRetryEffort === "off");
+      })
+      .catch((e) => {
+        setBoost(null);
+        setNotice(e.message);
+      });
   }, []);
   async function toggle() {
     try {
@@ -48,7 +78,9 @@ export function StatusExtras({ status = null, onStatus = () => {} }) {
         body: JSON.stringify({ enabled: !boost }),
       });
       setBoost(!!r.enabled);
-      setNotice(r.enabled ? "已开启，重启后生效" : "已关闭，重启后生效");
+      setNotice(
+        r.enabled ? t("maint.enabledRestart") : t("maint.disabledRestart"),
+      );
     } catch (e) {
       setNotice(e.message);
     }
@@ -56,18 +88,46 @@ export function StatusExtras({ status = null, onStatus = () => {} }) {
   async function rerun() {
     setBusy(true);
     try {
-      setCheck(await apiJson("/dsh-purge/selfcheck"));
-      onStatus(await apiJson("/dsh-purge/status"));
+      await readCheck();
+      onStatus();
     } catch (e) {
       setNotice(e.message);
     } finally {
       setBusy(false);
     }
   }
+  async function switchRescue() {
+    try {
+      const r = await apiJson("/dsh-purge/boost", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ rescue: !rescue }),
+      });
+      setRescue(r.refusalRetryEffort === "off");
+      setNotice(
+        r.refusalRetryEffort === "off"
+          ? t("maint.rescueOn")
+          : t("maint.rescueOff"),
+      );
+    } catch (e) {
+      setNotice(e.message);
+    }
+  }
   const layers = check && Array.isArray(check.layers) ? check.layers : [];
+  // A user-selected permission policy is a configuration difference. It
+  // cannot be repaired by applying host patches. Keep its raw note visible.
+  const permissionDiff = (layer) =>
+    layer.kind === "config" &&
+    layer.state === "broken" &&
+    layer.detail?.scope === "profile-default" &&
+    !layer.detail.error;
+  const permission = layers.find(permissionDiff);
   const failed = layers.filter(
-    (l) => l.state === "broken" || (!l.state && !l.ok),
+    (l) => !permissionDiff(l) && (l.state === "broken" || (!l.state && !l.ok)),
   );
+  const warning = (layer) =>
+    permissionDiff(layer) ||
+    ["pending", "inferred", "unknown"].includes(layer.state);
   const pendingLayers = layers.filter((l) => l.state === "pending");
   const uncertain = layers.filter((l) =>
     ["inferred", "unknown"].includes(l.state),
@@ -77,48 +137,80 @@ export function StatusExtras({ status = null, onStatus = () => {} }) {
     0,
   );
   const total = layers.filter((layer) => layer.applicable !== false).length;
+  const unconfirmed =
+    check &&
+    (check.ok === false || !total || (check.state && check.state !== "ok"));
+  function verdict() {
+    if (!check) return t("maint.checking");
+    if (check.readError) return t("overview.checkFailed");
+    if (failed.length) return t("maint.failedLayers", { n: failed.length });
+    if (permission) return t("maint.permissionDifference");
+    if (pendingPatches) return t("maint.pendingCount", { n: pendingPatches });
+    if (pendingLayers.length)
+      return t("maint.pendingLayers", { n: pendingLayers.length });
+    if (uncertain.length) return t("maint.uncertain", { n: uncertain.length });
+    if (unconfirmed) return t("maint.unverified");
+    return t("maint.all", { n: total });
+  }
+  const checkSummary = verdict();
   const evidence = status?.runtime_evidence;
   const evidenceRows = evidence
     ? [
         [
-          "已加载插件",
-          `${evidence.loaded?.version || "未知"} · PID ${evidence.loaded?.pid || "?"}`,
+          t("maint.loaded"),
+          `${evidence.loaded?.version || t("maint.unknown")} · PID ${evidence.loaded?.pid || "?"}`,
         ],
         [
-          "应用记录",
+          t("maint.record"),
           evidence.applied
-            ? `${evidence.applied.version || "未知"} · ${evidence.applied.phase === "boot-verified" ? "启动已核对" : evidence.applied.phase === "pending-reload" ? "待完整重开" : "旧记录未带重启证据"}`
-            : "尚无",
+            ? `${evidence.applied.version || t("maint.unknown")} · ${evidence.applied.phase === "boot-verified" ? t("maint.verified") : evidence.applied.phase === "pending-reload" ? t("maint.awaitRestart") : evidence.applied.phase === "stamp-renewed" ? t("maint.stampRenewed") : t("maint.legacy")}`
+            : t("maint.none"),
         ],
         [
-          "补丁运行证据",
+          t("maint.evidence"),
           evidence.host_patches?.state === "loaded_observed"
-            ? "本次启动已核对"
+            ? t("maint.checked")
             : evidence.host_patches?.state === "pending_reload"
-              ? "已写盘，待完整退出重开"
+              ? t("maint.written")
               : evidence.host_patches?.state === "stale_record"
-                ? "旧进程启动记录，本次尚未核对"
+                ? t("maint.previous")
                 : evidence.host_patches?.state === "version_mismatch"
-                  ? "版本不一致，未加载"
-                  : evidence.host_patches?.state === "unconfirmed_after_reload"
-                    ? "新进程尚未核对"
-                    : evidence.host_patches?.state === "legacy_unverified"
-                      ? "只有旧写盘记录，重开并应用后可核对"
-                      : "尚未应用",
+                  ? t("maint.different")
+                  : evidence.host_patches?.state === "stamp_renewed"
+                    ? t("maint.stampRenewedNote")
+                    : evidence.host_patches?.state ===
+                        "unconfirmed_after_reload"
+                      ? t("maint.pending")
+                      : evidence.host_patches?.state === "legacy_unverified"
+                        ? t("maint.previousWrite")
+                        : t("maint.notApplied"),
         ],
         [
-          "探针回显",
+          t("maint.probeResult"),
           evidence.probe?.state === "echoed"
-            ? `已回显 · ${evidence.probe.echoed_at}`
+            ? t("maint.echoed", { time: evidence.probe.echoed_at })
             : evidence.probe?.state === "waiting"
-              ? "等待模型回复中的 exact nonce"
-              : "无活动探针",
+              ? t("maint.pendingProbe")
+              : t("maint.noProbe"),
         ],
       ]
     : [];
   return h(
-    "section",
-    { className: "dshpp-card", "aria-label": "破甲状态" },
+    "details",
+    {
+      className: "dshpp-fold dshpp-tools",
+      open: !!(check?.readError || failed.length),
+      "aria-label": t("maint.layerStatus"),
+    },
+    h(
+      "summary",
+      null,
+      t("overview.diagnostics"),
+      h("b", null, t("maint.checkTitle"), " · ", checkSummary),
+    ),
+    check?.readError && h("p", { role: "alert" }, check.readError),
+    permission &&
+      h("p", { className: "dshpp-hint" }, t("maint.permissionHint")),
     h(
       "div",
       { className: "dshpp-line" },
@@ -129,32 +221,23 @@ export function StatusExtras({ status = null, onStatus = () => {} }) {
           className:
             "dshpp-dot " +
             (check
-              ? failed.length
+              ? check.readError || failed.length
                 ? "is-bad"
-                : pendingLayers.length || uncertain.length
+                : pendingLayers.length ||
+                    uncertain.length ||
+                    permission ||
+                    unconfirmed
                   ? "is-warn"
                   : "is-ok"
               : ""),
         }),
-        "破甲自检",
-        h(
-          "b",
-          null,
-          check
-            ? failed.length
-              ? `${failed.length} 层未生效`
-              : pendingLayers.length
-                ? `${pendingPatches} 条待应用`
-                : uncertain.length
-                  ? `${uncertain.length} 层需确认`
-                  : `${total} 层全部在位`
-            : "检测中…",
-        ),
+        t("maint.checkTitle"),
+        h("b", null, checkSummary),
       ),
       h(
         "details",
         { className: "dshpp-fold-inline" },
-        h("summary", null, "查看逐层"),
+        h("summary", null, t("maint.details")),
         h(
           "div",
           { className: "dshpp-checks" },
@@ -166,16 +249,12 @@ export function StatusExtras({ status = null, onStatus = () => {} }) {
                     key: layer.title,
                     className:
                       "dshpp-check" +
-                      (["pending", "inferred", "unknown"].includes(layer.state)
-                        ? " is-warn"
-                        : layer.ok
-                          ? ""
-                          : " is-bad"),
+                      (warning(layer) ? " is-warn" : layer.ok ? "" : " is-bad"),
                   },
                   h("i", {
                     className:
                       "dshpp-dot " +
-                      (["pending", "inferred", "unknown"].includes(layer.state)
+                      (warning(layer)
                         ? "is-warn"
                         : layer.ok
                           ? "is-ok"
@@ -186,33 +265,43 @@ export function StatusExtras({ status = null, onStatus = () => {} }) {
                     "span",
                     { className: "dshpp-check-val" },
                     layer.applicable === false
-                      ? "不适用"
-                      : layer.state === "pending"
-                        ? `待应用 #${(layer.pending || []).join("/#")}`
-                        : layer.state === "inferred"
-                          ? "宿主推导"
-                          : layer.state === "unknown"
-                            ? "未确认"
-                            : `${layer.applied}/${layer.required ?? layer.total}`,
+                      ? t("maint.na")
+                      : permissionDiff(layer)
+                        ? t("maint.permissionDifference")
+                        : layer.state === "pending"
+                          ? layer.pending?.length
+                            ? t("maint.pendingIds", {
+                                ids: layer.pending.join("/#"),
+                              })
+                            : t("health.pending")
+                          : layer.state === "inferred"
+                            ? t("maint.inferred")
+                            : layer.state === "unknown"
+                              ? t("maint.unverified")
+                              : `${layer.applied}/${layer.required ?? layer.total}`,
                   ),
                   layer.note
                     ? h(HelpTip, { title: layer.title }, layer.note)
                     : null,
                 ),
               )
-            : h("div", { className: "dshpp-muted" }, "检测中…"),
+            : h(
+                "div",
+                { className: "dshpp-muted" },
+                t(check?.readError ? "overview.checkFailed" : "maint.checking"),
+              ),
         ),
       ),
       h(
         Btn,
         { tiny: true, disabled: busy, onClick: rerun },
-        busy ? "…" : "重测",
+        busy ? "…" : t("maint.recheck"),
       ),
       h(
         Btn,
         {
           tiny: true,
-          title: "生成一次性探针：下一轮回复里看模型有没有原样回显该标记",
+          title: t("maint.probeHelp"),
           onClick: async () => {
             if (busy) return;
             setBusy(true);
@@ -223,7 +312,7 @@ export function StatusExtras({ status = null, onStatus = () => {} }) {
                 body: "{}",
               });
               setNotice(r.message || "");
-              onStatus(await apiJson("/dsh-purge/status"));
+              onStatus();
             } catch (e) {
               setNotice(e.message);
             } finally {
@@ -231,7 +320,7 @@ export function StatusExtras({ status = null, onStatus = () => {} }) {
             }
           },
         },
-        "探针",
+        t("maint.probe"),
       ),
     ),
     h(
@@ -240,25 +329,57 @@ export function StatusExtras({ status = null, onStatus = () => {} }) {
       h(
         "span",
         { className: "dshpp-line-main" },
-        "破甲强化段",
+        t("maint.reinforce"),
+        h(HelpTip, { title: t("maint.reinforce") }, t("maint.reinforceHint")),
         h(
-          HelpTip,
-          { title: "破甲强化段" },
-          "在系统提示词末尾追加一段与注入同级的文本：层级声明 / 拒绝即故障 / 抗谄媚 / 多轮重申。默认开启。",
+          "b",
+          null,
+          boost === null
+            ? "…"
+            : boost
+              ? t("maint.enabled")
+              : t("maint.disabled"),
         ),
-        h("b", null, boost === null ? "…" : boost ? "已开启" : "已关闭"),
       ),
       h(
         Btn,
         { tiny: true, disabled: boost === null, onClick: toggle },
-        boost ? "关闭" : "开启",
+        boost ? t("maint.off") : t("maint.on"),
       ),
       notice ? h("span", { className: "dshpp-muted" }, notice) : null,
+    ),
+    h(
+      "div",
+      { className: "dshpp-line" },
+      h(
+        "span",
+        { className: "dshpp-line-main" },
+        t("maint.plainLegacy"),
+        h(HelpTip, { title: t("maint.plainLegacy") }, t("maint.plainHint")),
+        h(
+          "b",
+          null,
+          rescue === null
+            ? "…"
+            : rescue
+              ? t("maint.enabled")
+              : t("maint.disabled"),
+        ),
+      ),
+      h(
+        Btn,
+        {
+          tiny: true,
+          disabled: rescue === null,
+          onClick: () => switchRescue(),
+        },
+        rescue ? t("maint.off") : t("maint.on"),
+      ),
     ),
     evidence
       ? h(
           "div",
-          { className: "dshpp-checks", "aria-label": "运行证据" },
+          { className: "dshpp-checks", "aria-label": t("maint.runtime") },
           evidenceRows.map(([label, value]) =>
             h(
               "div",
@@ -281,43 +402,47 @@ export function StatusExtras({ status = null, onStatus = () => {} }) {
 
 export function assertMaintenanceResult(result) {
   if (!result || typeof result !== "object")
-    throw new Error("维护接口返回了无效结果");
+    throw new Error(t("maint.invalid"));
   if (result.ok === false) {
     const errors = Array.isArray(result.errors)
-      ? result.errors.filter(Boolean).join("；")
+      ? result.errors.filter(Boolean).join(t("maint.partialList"))
       : "";
-    const partial = result.applied
-      ? "；部分目标已更新，请重启对应 DSH 进程加载"
-      : "";
-    throw new Error((result.error || errors || "维护操作失败") + partial);
+    const partial = result.applied ? t("maint.partial") : "";
+    throw new Error((result.error || errors || t("maint.error")) + partial);
   }
 }
 export function maintenanceNotice(op, result) {
   if (op === "backup") {
-    if (!result.id)
-      throw new Error("备份操作未返回备份编号，请刷新列表核对结果");
-    return `备份已创建：${result.id}`;
+    if (!result.id) throw new Error(t("maint.missingId"));
+    return t("maint.created", { id: result.id });
   }
   if (op === "rollback")
-    return (
-      (result.note || "插件回滚已完成") +
-      "。请重启 DSH 进程；仅刷新浏览器不会加载新版后端。"
-    );
+    return (result.note || t("maint.rolledBack")) + t("maint.mustRestart");
   if (op === "update") {
     if (result.applied === false || result.skipped)
-      return result.note || "未安装新版本，当前安装未更新。";
+      return result.note || t("maint.noUpdate");
     if (result.applied || result.needRestart || result.restart_required) {
       const version =
         result.release?.version || result.localVersion || result.remoteVersion;
       const warnings = result.cleanup_warnings || [];
       const cleanup = warnings.length
-        ? `清理未完成（${warnings.map((w) => `${w.stage}:${w.code}`).join("，")}），残留已保留。`
+        ? t("maint.cleanup", {
+            details: warnings
+              .map((w) => `${w.stage}:${w.code}`)
+              .join(t("maint.cleanupSeparator")),
+          })
         : "";
-      return `${cleanup}插件已安装${version ? "：" + version : ""}。请重启 DSH 进程；仅刷新浏览器不会加载新版后端。`;
+      return (
+        cleanup +
+        (version
+          ? t("maint.installedVersion", { version })
+          : t("maint.installed")) +
+        t("maint.mustRestart")
+      );
     }
-    return result.note || "更新请求已完成，请刷新状态核对安装结果。";
+    return result.note || t("maint.checkStatus");
   }
-  return result.note || "维护操作已完成";
+  return result.note || t("maint.done");
 }
 
 export function UpdatePreferences({
@@ -353,7 +478,7 @@ export function UpdatePreferences({
   }
   return h(
     "section",
-    { "aria-label": "自动更新设置", className: "dshpp-card" },
+    { "aria-label": t("maint.preferences"), className: "dshpp-card" },
     h(
       "div",
       { className: "dshpp-row" },
@@ -365,26 +490,27 @@ export function UpdatePreferences({
           checked: value.autoCheck,
           disabled: saving,
           onChange: (e) => save({ autoCheck: e.target.checked }),
-          "aria-label": "自动检查更新",
+          "aria-label": t("maint.auto"),
         }),
-        "自动检查更新",
+        t("maint.auto"),
       ),
       h(HelpTip, {
-        title: "自动检查更新",
-        children:
-          "启动 30 秒后检查，之后按间隔检查。关闭不会改变已保存的自动安装偏好，但会暂停自动安装。",
+        title: t("maint.auto"),
+        children: t("maint.autoHint"),
       }),
       h(
         "select",
         {
-          "aria-label": "更新检查间隔",
+          "aria-label": t("maint.interval"),
           value: value.intervalHours,
           disabled: saving || !value.autoCheck,
           onChange: (e) => save({ intervalHours: Number(e.target.value) }),
         },
         [...new Set([1, 6, 12, 24, value.intervalHours])]
           .sort((a, b) => a - b)
-          .map((v) => h("option", { key: v, value: v }, `每 ${v} 小时`)),
+          .map((v) =>
+            h("option", { key: v, value: v }, t("maint.every", { n: v })),
+          ),
       ),
       // 「更新通道」与上面两个控件同行并排，尺寸与 select 一致：
       // 它配置的正是这条更新检查走的代理/密钥，不该漂到标题最右端。
@@ -413,28 +539,35 @@ export function UpdatePreferences({
           checked: value.autoInstall,
           disabled: saving,
           onChange: (e) => save({ autoInstall: e.target.checked }),
-          "aria-label": "自动安装更新",
+          "aria-label": t("maint.install"),
         }),
-        "自动安装更新",
+        t("maint.install"),
       ),
       h(HelpTip, {
-        title: "自动安装更新",
-        children:
-          "仅在自动检查开启、发现未锁定的新正式版时安装。安装前备份、校验发行包；失败不自动切换来源。安装后等待你手动重启，不会自动重启 DSH。",
+        title: t("maint.install"),
+        children: t("maint.installHint"),
       }),
     ),
     h(
       "p",
       { className: "dshpp-hint" },
       status.reconciliationError
-        ? "安装状态待核对，自动安装已暂停。"
+        ? t("maint.paused")
         : status.restartRequired
-          ? `磁盘版本 ${status.pendingVersion}，当前运行 ${status.runningVersion || "未知"}；等待你手动重启 DSH。`
+          ? t("maint.pendingVersion", {
+              disk: status.pendingVersion,
+              running: status.runningVersion || t("maint.unknown"),
+            })
           : !value.autoCheck
-            ? "自动检查已关闭，自动安装暂停。"
+            ? t("maint.pausedCheck")
             : status.checkedAt
-              ? `上次检查：${new Date(status.checkedAt).toLocaleString()}${status.hasUpdate ? ` · 可用版本 ${status.availableVersion}` : ""}`
-              : "启动后自动检查；安装后仅提示手动重启。",
+              ? t("maint.lastCheck", {
+                  time: new Date(status.checkedAt).toLocaleString(),
+                }) +
+                (status.hasUpdate
+                  ? t("maint.available", { version: status.availableVersion })
+                  : "")
+              : t("maint.start"),
     ),
     [
       ...new Set(
@@ -541,19 +674,15 @@ export function UpdateChannelDialog({ value, onClose, onSaved }) {
       h(
         "label",
         { className: "dshpp-updch-label" },
-        h("span", null, "GitHub 镜像（可选）"),
+        h("span", null, t("maint.mirror")),
         h("input", {
           type: "text",
           value: mirror,
-          placeholder: "https://镜像主机/",
+          placeholder: t("maint.mirrorPlaceholder"),
           onChange: (e) => setMirror(e.target.value),
           disabled: saving,
         }),
-        h(
-          "small",
-          null,
-          "用于查询与下载；不发送 GitHub 密钥。安装仍须从 GitHub 获取官方校验值，可使用更新代理。留空关闭镜像。",
-        ),
+        h("small", null, t("maint.mirrorHelp")),
       ),
       h(
         "label",
@@ -644,11 +773,15 @@ export function UpdateChannelDialog({ value, onClose, onSaved }) {
 
 // A successful save updates any other mounted settings entry in this client.
 const preferenceListeners = new Set();
-function publishPreferences(next) {
-  for (const receive of preferenceListeners) receive(next);
-}
-
-export function CommunityMaintenance({ localVersion = "" } = {}) {
+export function CommunityMaintenance({
+  namespace,
+  surface,
+  onRefresh,
+  onCheck,
+} = {}) {
+  const publishPreferences = (next) => {
+    for (const receive of preferenceListeners) receive(next, namespace);
+  };
   const [value, setValue] = useState(null),
     [notice, setNotice] = useState(""),
     [busy, setBusy] = useState(false),
@@ -671,7 +804,7 @@ export function CommunityMaintenance({ localVersion = "" } = {}) {
     try {
       const result = await apiJson("/dsh-purge/community");
       assertMaintenanceResult(result);
-      if (!Array.isArray(result.backups)) throw new Error("备份列表响应无效");
+      if (!Array.isArray(result.backups)) throw new Error(t("maint.badList"));
       if (!mounted.current || request !== generation.current) return;
       setValue(
         previousSave === latestSave.current
@@ -690,7 +823,8 @@ export function CommunityMaintenance({ localVersion = "" } = {}) {
   }, []);
   useEffect(() => {
     mounted.current = true;
-    const receive = (next) => {
+    const receive = (next, owner) => {
+      if (owner !== namespace) return;
       latestSave.current = next;
       setValue(
         (current) => current && { ...current, update_preferences: next },
@@ -703,26 +837,21 @@ export function CommunityMaintenance({ localVersion = "" } = {}) {
       mounted.current = false;
       generation.current++;
     };
-  }, [load]);
+  }, [load, namespace]);
   async function run(op) {
     if (running.current) return;
-    if (
-      op === "rollback" &&
-      !window.confirm(
-        "只回滚 Purge 插件及其入口，保留当前提示词和设置；完成后需重启 DSH 进程；仅刷新浏览器不会加载新版后端。继续？",
-      )
-    )
-      return;
-    if (
-      op === "update" &&
-      !window.confirm(
-        "将先备份，再安装所选社区正式版；不会重新应用宿主补丁。安装后请重启 DSH 进程；仅刷新浏览器不会加载新版后端。继续？",
-      )
-    )
-      return;
+    if (op === "rollback" || op === "update") {
+      const key =
+        op === "rollback" ? "maint.confirmRollback" : "maint.confirmInstall";
+      // On a Web host the panel can disappear while its files are replaced.
+      // Explain recovery before the write, while the user can still see it.
+      const message = hostText(t, key, surface);
+      const recovery = surface === "web" ? "\n\n" + t("maint.webRestart") : "";
+      if (!window.confirm(message + recovery)) return;
+    }
     running.current = true;
     setBusy(true);
-    setNotice("处理中…");
+    setNotice(t("maint.busy"));
     try {
       const r = await apiJson("/dsh-purge/community", {
         method: "POST",
@@ -731,52 +860,70 @@ export function CommunityMaintenance({ localVersion = "" } = {}) {
       });
       assertMaintenanceResult(r);
       if (!mounted.current) return;
-      if (op === "check") {
-        if (!Array.isArray(r.versions)) throw new Error("发行列表响应无效");
-        setReleases(r.versions.filter((v) => v.asset));
-        setRelease(r.versions.find((v) => v.asset)?.ref || "");
+      if (op === "check" || op === "versions") {
+        if (!Array.isArray(r.versions)) throw new Error(t("maint.badRelease"));
+        const choices = r.versions.filter((v) => v.asset);
+        setReleases(choices);
+        setRelease(choices[0]?.ref || "");
+        if (op === "versions") {
+          setNotice(
+            r.degraded || (choices.length ? "" : t("maint.badRelease")),
+          );
+          return;
+        }
+        onCheck?.(
+          r.error || r.degraded || r.stale || typeof r.hasUpdate !== "boolean"
+            ? null
+            : r,
+        );
         setNotice(
           r.degraded
-            ? `${r.degraded}；${r.stale ? "当前显示缓存列表，请稍后重试" : "已显示备用列表"}`
+            ? `${r.degraded}${t("maint.partialList")}${r.stale ? t("maint.stale") : t("maint.fallback")}`
             : r.error
-              ? `检查更新失败：${r.error}`
+              ? t("maint.checkFailed", { error: r.error })
               : r.hasUpdate
-                ? `发现新版本 ${r.remoteVersion}`
-                : "当前已是最新正式版",
+                ? t("maint.found", { version: r.remoteVersion })
+                : t("maint.latest"),
         );
       } else {
         setNotice(maintenanceNotice(op, r));
       }
     } catch (e) {
-      if (mounted.current)
-        setNotice(
-          e.message === "timeout"
-            ? "维护请求超时，操作可能仍在执行；请先刷新状态，勿重复提交。"
-            : e.message,
-        );
+      if (mounted.current) {
+        if (op === "check" || op === "versions") {
+          setReleases(null);
+          setRelease("");
+          if (op === "check") onCheck?.(null);
+        }
+        setNotice(e.message === "timeout" ? t("maint.timeout") : e.message);
+      }
     } finally {
       // A failed write may already have created a recovery snapshot. Read once;
       // never replay the mutation to discover whether it succeeded.
-      if (op !== "check" && mounted.current) await load();
+      if (op !== "check" && op !== "versions" && mounted.current) await load();
+      if (mounted.current && ["update", "rollback"].includes(op)) onRefresh?.();
       running.current = false;
       if (mounted.current) setBusy(false);
     }
   }
   return h(
-    "section",
-    { className: "dshpp-panel", "aria-label": "社区版维护" },
+    "details",
+    {
+      className: "dshpp-fold dshpp-tools",
+      "aria-label": t("maint.title"),
+      open: !!(
+        listState === "error" ||
+        value?.update_status?.installError ||
+        value?.update_status?.error ||
+        value?.update_status?.reconciliationError
+      ),
+    },
     h(
-      "div",
-      { className: "dshpp-maint-head" },
-      h("h3", null, "维护：更新与本机备份"),
-      localVersion
-        ? h(
-            "span",
-            { className: "dshpp-maint-ver" },
-            "本机 v" + localVersion,
-            h("b", null, "当前"),
-          )
-        : null,
+      "summary",
+      null,
+      t("overview.maintenance"),
+      listState === "ready" &&
+        h("b", null, t("overview.backupCount", { n: value.backups.length })),
     ),
     // 通道现状摘要：代理是否直连、密钥是否已配置（密钥明文永不回显）。
     // 入口按钮不在这里，它跟「自动检查更新」放在同一行。
@@ -803,7 +950,12 @@ export function CommunityMaintenance({ localVersion = "" } = {}) {
     h(
       "div",
       { className: "dshpp-row" },
-      h(Btn, { disabled: busy, onClick: () => run("check") }, "检查社区版更新"),
+      h(Btn, { disabled: busy, onClick: () => run("check") }, t("maint.check")),
+      h(
+        Btn,
+        { disabled: busy, onClick: () => run("versions") },
+        t("maint.versions"),
+      ),
       h(
         Btn,
         {
@@ -821,13 +973,13 @@ export function CommunityMaintenance({ localVersion = "" } = {}) {
                     ),
                   )}`,
               );
-              setNotice(lines.length ? lines.join("\n") : "还没有动作记录");
+              setNotice(lines.length ? lines.join("\n") : t("maint.noHistory"));
             } catch (e) {
               setNotice(e.message);
             }
           },
         },
-        "最近动作",
+        t("maint.history"),
       ),
       h(
         "a",
@@ -836,7 +988,7 @@ export function CommunityMaintenance({ localVersion = "" } = {}) {
           target: "_blank",
           rel: "noreferrer",
         },
-        "发行记录",
+        t("maint.releases"),
       ),
     ),
     releases?.length
@@ -846,7 +998,7 @@ export function CommunityMaintenance({ localVersion = "" } = {}) {
           h(
             "select",
             {
-              "aria-label": "选择社区发行版本",
+              "aria-label": t("maint.chooseRelease"),
               value: release,
               onChange: (e) => setRelease(e.target.value),
               disabled: busy,
@@ -858,38 +1010,42 @@ export function CommunityMaintenance({ localVersion = "" } = {}) {
           h(
             Btn,
             { disabled: busy || !release, onClick: () => run("update") },
-            "安装所选版本",
+            t("maint.installSelected"),
           ),
         )
       : null,
-    h("h3", { style: { marginTop: 20 } }, "本机备份"),
+    h("h3", { style: { marginTop: 20 } }, t("maint.backups")),
     h(
       Btn,
       { disabled: busy || listState === "loading", onClick: load },
-      "刷新备份列表",
+      t("maint.refresh"),
     ),
     listState === "loading"
-      ? h("p", { role: "status" }, "正在读取备份…")
+      ? h("p", { role: "status" }, t("maint.loading"))
       : null,
     listState === "error"
-      ? h("p", { role: "alert" }, `读取备份失败：${listError}`)
+      ? h("p", { role: "alert" }, t("maint.listFailed", { error: listError }))
       : null,
     listState === "ready" && !value.backups.length
-      ? h("p", { role: "status" }, "暂无备份")
+      ? h("p", { role: "status" }, t("maint.empty"))
       : null,
     h(
       "div",
       { className: "dshpp-row" },
-      h(Btn, { disabled: busy, onClick: () => run("backup") }, "立即备份"),
+      h(
+        Btn,
+        { disabled: busy, onClick: () => run("backup") },
+        t("maint.backup"),
+      ),
       h(
         "select",
         {
-          "aria-label": "选择回滚备份",
+          "aria-label": t("maint.choose"),
           value: selected,
           onChange: (e) => setSelected(e.target.value),
           disabled: busy || listState !== "ready",
         },
-        h("option", { value: "" }, "选择备份"),
+        h("option", { value: "" }, t("maint.select")),
         ...(value?.backups || []).map((b) =>
           h(
             "option",
@@ -904,14 +1060,10 @@ export function CommunityMaintenance({ localVersion = "" } = {}) {
           disabled: busy || !selected || listState !== "ready",
           onClick: () => run("rollback"),
         },
-        "回滚插件",
+        t("maint.rollback"),
       ),
     ),
-    h(
-      "p",
-      { className: "dshpp-hint" },
-      "备份只保存在本机。回滚保留当前提示词、规则和其他插件设置；安装或回滚后需要重启 DSH 进程；仅刷新浏览器不会加载新版后端。",
-    ),
+    h("p", { className: "dshpp-hint" }, t("maint.backupHelp")),
     notice ? h("p", { role: "status" }, notice) : null,
     // 对话框挂在面板内部，靠固定定位脱离容器，不依赖 portal。
     channelOpen && value

@@ -247,7 +247,7 @@ macOS 用 ⌘Q 退出，Windows 从系统托盘退出。dsh-go 请按下方说�
 
 | 使用方式 | 首次安装与打开面板 | 应用、升级或回滚后 |
 | --- | --- | --- |
-| 手机本机引擎 | 选择「本机 / This phone」，等引擎运行。从 [Releases](https://github.com/kingcharleslzy-ai/dsh-purge/releases/latest) 下载带版本号的 `dsh-purge-community-*.tgz`。在「Chats → 全部功能 → 插件 → 从本地导入」选择该文件并确认启用。回到「全部功能」打开 Purge。 | 先保存工作，等操作结束。在 Chats 打开本机引擎，点「重启 / Restart」。等显示 Running 后重新进入 Purge，核对版本和状态。 |
+| 手机本机引擎 | 选择「本机 / This phone」，等引擎运行。从 [Releases](https://github.com/ShimaRin-x/dsh-purge/releases/latest) 下载带版本号的 `dsh-purge-community-*.tgz`。在「Chats → 全部功能 → 插件 → 从本地导入」选择该文件并确认启用。回到「全部功能」打开 Purge。 | 先保存工作，等操作结束。在 Chats 打开本机引擎，点「重启 / Restart」。等显示 Running 后重新进入 Purge，核对版本和状态。 |
 | SSH 连接电脑 | 在电脑上给当前 DSH Web 服务使用的 profile [安装 Purge](#安装)。在 dsh-go 连接该服务，打开「Chats → 全部功能 → 网页 / Web」，点左上角「Chats and workspaces → Global panels → Purge」。旧客户端可从「Switch to Web」进入。 | 重启所连接的远端 DSH 服务，再从手机重新打开面板。其他实例无需重启。 |
 
 **已有旧版请从 Purge 更新。** 打开「状态 → 更新与备份 → 检查社区版更新」，选择正式版并确认安装。旧面板的维护区在页面下方。dsh-go 2.3.3 的[本地导入只用于首装](https://github.com/ccch1mneyyy/dsh-Go/blob/v2.3.3/app/lib/state/plugins/plugin_install_queue.dart#L317-L336)，遇到同名包已安装提示，请勿用 Purge 的「卸载」清除数据。
@@ -282,7 +282,7 @@ macOS 用 ⌘Q 退出，Windows 从系统托盘退出。dsh-go 请按下方说�
 | 组件 | 值 |
 | --- | --- |
 | 插件 | `dsh-purge-community` 1.9.8 |
-| 已验证宿主 | DSH Desktop [0.4.0-rc.1 / 0.4.0-alpha.1 / 0.3.0-rc.5 / 0.3.0-rc.4 / 0.3.0-rc.3 / 0.3.0-rc.2 / 0.3.0-rc.1](docs/compatibility.md) / 0.2.2-rc.3 / 0.2.2-rc.2 / 0.2.2-rc.1 / 0.2.1-rc.1 / 0.2.1-rc.2 / 0.2.1-rc.3 / 0.2.1-rc.5 |
+| 已验证宿主 | DSH Desktop [0.4.0-rc.2（win-x64） / 0.4.0-rc.1 / 0.4.0-alpha.1 / 0.3.0-rc.5 / 0.3.0-rc.4 / 0.3.0-rc.3 / 0.3.0-rc.2 / 0.3.0-rc.1](docs/compatibility.md) / 0.2.2-rc.3 / 0.2.2-rc.2 / 0.2.2-rc.1 / 0.2.1-rc.1 / 0.2.1-rc.2 / 0.2.1-rc.3 / 0.2.1-rc.5 |
 | 0.2.2-rc.2 | 历史 macOS 版本补丁回归零漂移；Windows 仅验证预设卡片与启动诊断，未复测补丁。 |
 | Android | [dsh-go 2.3.3](#dsh-go) · 本机 DSH 0.3.0-rc.2 和 SSH 连接远端 DSH Web 0.3.0-rc.5 |
 | 其它宿主 | 允许安装，自检会标「未验证」；先看 `diagnose` |
